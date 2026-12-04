@@ -7,7 +7,7 @@
 // run needs no API keys and sends nothing to the network. Each check prints PASS or FAIL; the
 // process exits non-zero when any check fails. A JSON report and the captured images land in
 // the output folder.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -482,6 +482,43 @@ test('classic', async () => {
   const [request] = await mock.requests();
   const after = await state();
   check('classic: Ask AI sends the snip and opens a chat panel', request?.media.length === 1 && after.webviews.some((w) => w.label.startsWith('chat-t')));
+
+  // The delay timer: a 3 second delay really waits before the screen is taken.
+  const lastId = async () => (await op('last_snip')).id;
+  let prev = await lastId();
+  const armed = Date.now();
+  await op('classic', { mode: 'fullscreen', delay: 3 });
+  await waitFor('the delayed snip', async () => (await lastId()) !== prev, 9000).catch(() => null);
+  const waited = Date.now() - armed;
+  check('classic: a 3 second delay waits before snipping', (await lastId()) !== prev && waited >= 2900 && waited < 6000, `${waited} ms`);
+
+  // Freeform: drag a triangle; the snip is its bounding box with the outside cut away.
+  prev = await lastId();
+  await op('classic', { mode: 'freeform', delay: 0 });
+  await sleep(250);
+  const path = [[400, 300], [700, 300], [550, 560], [400, 300]];
+  await op('mouse', { x: path[0][0], y: path[0][1], action: 'move' });
+  await op('mouse', { x: path[0][0], y: path[0][1], action: 'down' });
+  for (let seg = 1; seg < path.length; seg++)
+    for (let i = 1; i <= 8; i++) await op('mouse', { x: Math.round(path[seg - 1][0] + ((path[seg][0] - path[seg - 1][0]) * i) / 8), y: Math.round(path[seg - 1][1] + ((path[seg][1] - path[seg - 1][1]) * i) / 8), action: 'move' });
+  await op('mouse', { x: path[0][0], y: path[0][1], action: 'up' });
+  const free = await waitFor('the freeform snip', async () => {
+    const latest = await op('last_snip');
+    return latest.id !== prev ? latest : null;
+  }, 8000).catch(() => null);
+  check('classic: freeform snips the drawn shape', free && Math.abs(free.width - 300) <= 6 && Math.abs(free.height - 260) <= 6, free ? `${free.width}x${free.height}` : 'no snip');
+
+  // Window mode: click picks the window under the pointer.
+  prev = await lastId();
+  await op('classic', { mode: 'window', delay: 0 });
+  await sleep(300);
+  await clickAt({ x: 960, y: 500 });
+  const picked = await waitFor('the window snip', async () => {
+    const latest = await op('last_snip');
+    return latest.id !== prev ? latest : null;
+  }, 8000).catch(() => null);
+  check('classic: window mode snips the window that was clicked', picked && picked.width >= 100 && picked.height >= 100, picked ? `${picked.width}x${picked.height}` : 'no snip');
+  if ((await state()).pendingSelections) await op('cancel_selection');
 });
 
 test('new-window-drag', async () => {
@@ -525,14 +562,341 @@ test('new-window-drag', async () => {
   await op('close', { id: 1 });
 });
 
+test('providers', async () => {
+  // Claude and Gemini wire formats against the mock; the secret must stay in Credential Manager.
+  const id = await op('create_window', region(0));
+  const SECRET = 'e2e-not-a-real-key-7f3a';
+  for (const [provider, path] of [['claude', '/v1/messages'], ['gemini', 'streamGenerateContent']]) {
+    await op('secret', { name: provider, value: SECRET });
+    await op('patch', { id, patch: { provider, model: `mock-${provider}` } });
+    await mock.reset();
+    await op('capture', { id });
+    await op('qc_dismiss', { id });
+    await idle();
+    const [request] = await mock.requests();
+    const thread = await op('thread', { threadId: (await state()).windows.find((w) => w.id === id).threadId });
+    const answer = thread.turns.at(-1);
+    check(`providers: ${provider} request is well formed and its answer streams back`, Boolean(request) && request.path.includes(path) && request.headers.auth && request.media.length === 1 && (request.system ?? '').length > 20 && answer.status === 'done' && answer.text.includes('Mock answer'), `${request?.path}, system ${request?.system?.length} chars, answer ${answer.status}${answer.error ? `: ${answer.error}` : ''}`);
+    if (provider === 'claude') check('providers: claude sends its API version and caches the protocol prompt', Boolean(request?.headers.anthropicVersion) && request.systemCached === true, `version ${request?.headers.anthropicVersion}, cached ${request?.systemCached}`);
+    await op('new_thread', { id });
+  }
+  const files = ['settings.json', 'snipa.db', 'snipa.db-wal'].map((f) => join(dataDir, f)).filter(existsSync);
+  for (const f of readdirSync(join(dataDir, 'logs'))) files.push(join(dataDir, 'logs', f));
+  const leaked = files.filter((f) => readFileSync(f).includes(Buffer.from(SECRET)));
+  check('security: a stored API key appears in no settings, database or log file', leaked.length === 0, leaked.join());
+  const vault = execFileSync('cmdkey', ['/list']).toString();
+  check('security: the key is in Windows Credential Manager under the Snipa prefix', /SnipaE2E\/(claude|gemini)/i.test(vault));
+
+  // Local-Only mode: a remote provider is refused before anything is sent; a loopback one works.
+  await op('settings', { patch: { privacy: { localOnly: true } } });
+  await mock.reset();
+  await op('capture', { id });
+  await op('qc_dismiss', { id });
+  await idle();
+  const blocked = (await op('thread', { threadId: (await state()).windows.find((w) => w.id === id).threadId })).turns.at(-1);
+  check('local only: a cloud provider is blocked and nothing leaves the machine', (await mock.requests()).length === 0 && blocked.status === 'error' && /local only/i.test(blocked.error ?? ''), blocked.error);
+  await op('secret', { name: 'webhook', value: 'https://example.com/hook' });
+  const hook = await tryOp('send_to', { turnId: blocked.id, target: 'webhook' });
+  await op('patch', { id, patch: { provider: 'openai_compat', model: 'mock-fast' } });
+  await op('new_thread', { id });
+  await op('capture', { id });
+  await op('qc_dismiss', { id });
+  await idle();
+  const local = (await op('thread', { threadId: (await state()).windows.find((w) => w.id === id).threadId })).turns.at(-1);
+  check('local only: a model on this machine still answers', local.status === 'done');
+  const refused = await tryOp('send_to', { turnId: local.id, target: 'webhook' });
+  check('local only: a webhook outside this machine is refused', Boolean(refused.error) && Boolean(hook.error), refused.error?.message);
+  await op('settings', { patch: { privacy: { localOnly: false } } });
+  for (const name of ['claude', 'gemini', 'webhook']) await op('delete_secret', { name });
+  globalThis.sendToTurn = { id: local.id, threadId: local.threadId, windowId: id };
+});
+
+test('send-to', async () => {
+  const { id: turnId, threadId, windowId } = globalThis.sendToTurn ?? {};
+  if (!turnId) return check('send to: has an answer to send', false);
+  const before = readdirSync(exportDir).length;
+  const saved = await op('send_to', { turnId, target: 'file' });
+  check('send to: a local file with the answer and its image', readdirSync(exportDir).length > before, saved);
+  const note = join(out, 'vault', 'Snipa inbox.md');
+  mkdirSync(dirname(note), { recursive: true });
+  await op('settings', { patch: { sendToConfig: { obsidianNote: note } } });
+  await op('send_to', { turnId, target: 'obsidian' });
+  await op('send_to', { turnId, target: 'obsidian' });
+  const text = existsSync(note) ? readFileSync(note, 'utf8') : '';
+  check('send to: appends answer and image to an Obsidian note', (text.match(/^## /gm) ?? []).length === 2 && (text.match(/!\[/g) ?? []).length === 2 && text.includes('Mock answer'), `${text.length} characters`);
+  await mock.reset();
+  await op('secret', { name: 'webhook', value: `http://127.0.0.1:${MOCK}/hook/snipa` });
+  await op('send_to', { turnId, target: 'webhook' });
+  const hooks = await http(MOCK, '/hooks');
+  check('send to: posts the answer to a webhook', hooks.length === 1 && JSON.stringify(hooks[0].body).includes('Mock answer'), JSON.stringify(Object.keys(hooks[0]?.body ?? {})));
+  const exported = await op('export_thread', { threadId });
+  const md = existsSync(exported) ? readFileSync(exported, 'utf8') : '';
+  check('send to: session export writes the whole thread as Markdown with its images', md.includes('Mock answer') && /!\[/.test(md), exported);
+  // The automatic target fires by itself when an answer completes.
+  await op('patch', { id: windowId, patch: { sendTo: 'webhook' } });
+  await mock.reset();
+  await op('capture', { id: windowId });
+  await op('qc_dismiss', { id: windowId });
+  await idle();
+  await waitFor('the automatic webhook', async () => (await http(MOCK, '/hooks')).length === 1, 4000).then(() => check('send to: a Window preset sends each finished answer automatically', true), () => check('send to: a Window preset sends each finished answer automatically', false));
+  await op('patch', { id: windowId, patch: { sendTo: 'none' } });
+  await op('delete_secret', { name: 'webhook' });
+  await op('close', { id: windowId });
+});
+
+test('redaction', async () => {
+  // A real window with an email, a phone number and a card number on it, captured twice.
+  const area = { x: 160, y: 560, w: 700, h: 260 };
+  const form = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'text-window.ps1'), area.x, area.y, area.w, area.h].map(String), { stdio: 'ignore' });
+  try {
+    await sleep(2500);
+    const id = await op('create_window', { x: area.x - 10, y: area.y - 10, w: area.w + 20, h: area.h + 20 });
+    const sent = async () => {
+      // A fresh thread each time, so the request carries exactly the capture just taken.
+      await op('new_thread', { id });
+      await mock.reset();
+      await op('capture', { id });
+      await op('qc_dismiss', { id });
+      await idle();
+      const [request] = await mock.requests();
+      return request?.media.length === 1 && request.media[0].file ? op('ocr_file', { path: request.media[0].file }) : null;
+    };
+    const plain = await sent();
+    check('redaction: off by default, the capture is sent as it is', plain && plain.pii >= 3 && /jane\.doe@example\.com/i.test(plain.text), `${plain?.pii} personal items read back`);
+    await op('settings', { patch: { privacy: { preSendRedaction: true } } });
+    const masked = await sent();
+    check('redaction: on, email, phone and card are blacked out before the image leaves', masked && masked.pii === 0 && !/jane|example\.com|555|4012|8888/i.test(masked.text) && /quarterly/i.test(masked.text), masked ? `read back: ${masked.text.replace(/\s+/g, ' ').slice(0, 90)}` : 'nothing was sent');
+    const kept = (await op('thread', { threadId: (await state()).windows.find((w) => w.id === id).threadId })).turns.find((t) => t.kind === 'capture')?.media[0]?.path;
+    const stored = kept ? await op('ocr_file', { path: kept }) : null;
+    check('redaction: the copy kept in history is the masked one too', stored && stored.pii === 0 && !/jane|555|4012/i.test(stored.text));
+    await op('settings', { patch: { privacy: { preSendRedaction: false } } });
+    await op('close', { id });
+  } finally {
+    form.kill();
+  }
+});
+
+test('esc', async () => {
+  const id = await op('create_window', region(1));
+  // Esc in an engaged Quick-Context box cancels the box only.
+  await mock.reset();
+  await mock.config({ ttftMs: 1500 });
+  await op('capture', { id });
+  await sleep(300);
+  await clickAt(center(webview(await state(), `qc-${id}`).native.rect));
+  const engaged = await waitFor('the box', async () => {
+    const s = await state();
+    return webview(s, `qc-${id}`).focused && s.foregroundIsSnipa;
+  }, 3000).catch(() => false);
+  if (engaged) await op('key', { vk: VK.esc });
+  await mock.config({ ttftMs: 120 });
+  await idle();
+  const afterBox = await state();
+  const [first] = await mock.requests();
+  check('esc: in the Quick-Context box it cancels the box, not the request or the Window', engaged && !afterBox.quickContext.length && afterBox.windows.some((w) => w.id === id) && first?.completed && !first.aborted);
+  // Esc in the focused chat panel closes that Window.
+  const panel = await waitFor('the panel', async () => webview(await state(), `chat-${id}`)?.native, 4000);
+  await clickAt({ x: Math.round(panel.rect.x + panel.rect.w / 2 - 40), y: panel.rect.y + panel.rect.h - Math.round(45 * 1.25) });
+  const focused = await waitFor('the panel to take the keyboard', async () => {
+    const s = await state();
+    return webview(s, `chat-${id}`)?.focused && s.foregroundIsSnipa;
+  }, 3000).catch(() => false);
+  check('chat: clicking the follow up box gives the panel the keyboard', focused);
+  if (focused) {
+    for (const ch of 'why') await op('key', { vk: ch.toUpperCase().charCodeAt(0) });
+    await sleep(120);
+    await op('key', { vk: 0x0d });
+    await waitFor('the follow up', async () => (await mock.requests()).length === 2, 4000).then(() => check('chat: a typed follow up is sent from the panel', true), () => check('chat: a typed follow up is sent from the panel', false));
+    await idle();
+    await sleep(200);
+    await op('key', { vk: VK.esc });
+    await waitFor('the Window to close', async () => !(await state()).windows.some((w) => w.id === id), 3000).then(() => check('esc: in the focused chat panel it closes that Window', true), () => check('esc: in the focused chat panel it closes that Window', false));
+  }
+  if ((await state()).windows.some((w) => w.id === id)) await op('close', { id });
+  await op('mouse', { x: 40, y: 900, action: 'move' });
+});
+
+test('editor', async () => {
+  await op('classic', { mode: 'fullscreen', delay: 0 });
+  const before = await op('last_snip');
+  const snip = await waitFor('a new snip', async () => {
+    const s = await op('last_snip');
+    return s && existsSync(s.path) ? s : null;
+  }, 8000);
+  const original = readFileSync(snip.path);
+  await op('open_editor', { snipId: snip.id });
+  const label = `editor-${snip.id}`;
+  const win = await waitFor('the editor', async () => {
+    const w = webview(await state(), label);
+    return w?.native?.visible ? w : null;
+  }, 10000);
+  check('editor: opens as a normal window that is still excluded from capture', !has(win.native.exStyle, WS_EX.NOACTIVATE) && (flag('--allow-capture') || win.native.affinity === WDA_EXCLUDEFROMCAPTURE));
+  await sleep(2500);
+  const r = win.native.rect;
+  const a = { x: Math.round(r.x + r.w * 0.35), y: Math.round(r.y + r.h * 0.5) };
+  await op('mouse', { ...a, action: 'move' });
+  await op('mouse', { ...a, action: 'down' });
+  for (let i = 1; i <= 10; i++) await op('mouse', { x: a.x + i * 18, y: a.y + (i % 2) * 14, action: 'move' });
+  await op('mouse', { x: a.x + 180, y: a.y, action: 'up' });
+  await sleep(300);
+  const s = await state();
+  if (s.foregroundIsSnipa && webview(s, label).focused) {
+    await op('key', { vk: 'S'.charCodeAt(0), modifiers: [VK.ctrl] });
+    const changed = await waitFor('the save', () => !readFileSync(snip.path).equals(original), 6000).then(() => true, () => false);
+    check('editor: drawing with the pen and pressing Ctrl+S rewrites the snip', changed, `${original.length} to ${readFileSync(snip.path).length} bytes`);
+    const reread = await op('ocr_file', { path: snip.path }).catch((e) => ({ error: e.message }));
+    check('editor: the saved file is still a valid image of the same size', reread.width === snip.width && reread.height === snip.height, JSON.stringify({ w: reread.width, h: reread.height, error: reread.error }));
+  } else {
+    check('editor: takes the keyboard when used', false, 'the editor did not have the foreground after drawing');
+  }
+  await op('close_webview', { label });
+  await op('open_settings', { tab: 'history' });
+  const settings = await waitFor('settings', async () => {
+    const w = webview(await state(), 'settings');
+    return w?.native?.visible ? w : null;
+  }, 10000).catch(() => null);
+  check('settings: opens as a normal window', Boolean(settings) && !has(settings.native.exStyle, WS_EX.NOACTIVATE));
+  await op('close_webview', { label: 'settings' });
+  for (const w of (await state()).webviews) if (w.label.startsWith('pin-') || w.label === 'toast') await op('close_webview', { label: w.label });
+  void before;
+});
+
+test('history', async () => {
+  const all = await op('history');
+  check('history: lists AI threads and classic snips together', all.some((h) => h.kind === 'thread') && all.some((h) => h.kind === 'snip'), `${all.length} items`);
+  const found = await op('history', { query: { text: 'second line', kind: null, limit: 50, offset: 0 } });
+  check('history: search finds a thread by words typed into it', found.length >= 1 && found.every((h) => h.kind === 'thread'), `${found.length} matches`);
+});
+
+test('mcp', async () => {
+  const off = await state();
+  check('mcp: off by default', off.mcp.running === false && off.settings.mcp.enabled === false);
+  const port = 47955;
+  await op('settings', { patch: { mcp: { enabled: true, requireApproval: true, port } } });
+  const info = await waitFor('the MCP server', async () => {
+    const m = (await state()).mcp;
+    return m.running && m.token ? m : null;
+  }, 5000);
+  const VERSION = '2026-07-28';
+  let n = 0;
+  const call = async (method, params = {}, token = info.token) => {
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': VERSION, 'Mcp-Method': method };
+    if (token) headers.authorization = `Bearer ${token}`;
+    if (method === 'tools/call') headers['Mcp-Name'] = params.name;
+    const body = { jsonrpc: '2.0', id: ++n, method, params: { ...params, _meta: { 'io.modelcontextprotocol/protocolVersion': VERSION, 'io.modelcontextprotocol/clientCapabilities': {} } } };
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', headers, body: JSON.stringify(body) });
+    const text = await res.text();
+    const data = text.startsWith('{') ? text : (text.split('\n').filter((l) => l.startsWith('data:')).at(-1) ?? 'null').slice(5);
+    return { status: res.status, body: JSON.parse(data || 'null') };
+  };
+  check('mcp: listens on loopback only and refuses a caller without the token', info.url.startsWith('http://127.0.0.1:') && (await call('tools/list', {}, null)).status === 401 && (await call('tools/list', {}, 'wrong')).status === 401);
+  const tools = (await call('tools/list')).body?.result?.tools?.map((t) => t.name).sort();
+  check('mcp: offers list_windows, capture_window and get_last_snip', tools?.join() === 'capture_window,get_last_snip,list_windows', tools?.join());
+  const id = await op('create_window', region(2));
+  const listed = (await call('tools/call', { name: 'list_windows', arguments: {} })).body?.result;
+  check('mcp: list_windows reports the open Window', JSON.stringify(listed ?? '').includes(`"id\\":${id}`) || JSON.stringify(listed ?? '').includes(`"id":${id}`), JSON.stringify(listed).slice(0, 160));
+  await mock.reset();
+  const pending = call('tools/call', { name: 'capture_window', arguments: { id, window_id: id, window: id } });
+  const asked = await waitFor('the approval dialog', async () => (await state()).dialog, 5000).catch(() => null);
+  check('mcp: a capture asks the user first', Boolean(asked), asked?.body);
+  if (asked) await op('dialog', { confirmed: false });
+  const declined = (await pending).body;
+  check('mcp: declining returns an error and no image', declined?.result?.isError === true && !JSON.stringify(declined).includes('"image"'), JSON.stringify(declined).slice(0, 160));
+  const again = call('tools/call', { name: 'capture_window', arguments: { id, window_id: id, window: id } });
+  if (await waitFor('the approval dialog', async () => (await state()).dialog, 5000).catch(() => null)) await op('dialog', { confirmed: true });
+  const image = (await again).body?.result?.content?.find((c) => c.type === 'image');
+  check('mcp: approving returns the image, with no model call', Boolean(image?.data?.length > 200) && (await mock.requests()).length === 0, `${image?.mimeType}, ${image?.data?.length} base64 characters`);
+  const snip = (await call('tools/call', { name: 'get_last_snip', arguments: {} })).body?.result;
+  check('mcp: get_last_snip returns the most recent classic snip', snip?.content?.some((c) => c.type === 'image'), JSON.stringify(snip).slice(0, 120));
+  await op('settings', { patch: { mcp: { enabled: false } } });
+  await sleep(500);
+  const gone = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', body: '{}' }).then(() => false, () => true);
+  check('mcp: turning it off closes the port', gone && (await state()).mcp.running === false);
+  await op('close', { id });
+});
+
+test('island-drag', async () => {
+  const read = async () => webview(await state(), 'island');
+  const before = await read();
+  const scale = before.scale;
+  const r = before.native.rect;
+  const grip = { x: Math.round(r.x + 26 * scale), y: Math.round(r.y + r.h / 2) };
+  await op('mouse', { ...grip, action: 'move' });
+  await op('mouse', { ...grip, action: 'down' });
+  for (let i = 1; i <= 10; i++) await op('mouse', { x: grip.x - i * 18, y: grip.y - i * 9, action: 'move' });
+  await op('mouse', { x: grip.x - 180, y: grip.y - 90, action: 'up' });
+  const moved = await waitFor('the island to move', async () => {
+    const w = await read();
+    return w.native.rect.x !== r.x ? w.native.rect : null;
+  }, 3000).catch(() => null);
+  check('island: dragging the grip moves the bar', moved && Math.abs(moved.x - (r.x - 180)) <= 6 && Math.abs(moved.y - (r.y - 90)) <= 6 && moved.w === r.w, JSON.stringify(moved));
+  await sleep(900);
+  const saved = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')).island;
+  check('island: the new position is remembered', moved && saved.x === moved.x && saved.y === moved.y, JSON.stringify(saved));
+  // Squeeze it from the right edge: it must stop before the icons would overlap.
+  const cur = moved ?? r;
+  const edge = { x: cur.x + cur.w - 2, y: Math.round(cur.y + cur.h / 2) };
+  const metrics = (await state()).islandMetrics;
+  await op('mouse', { ...edge, action: 'move' });
+  await sleep(150);
+  await op('mouse', { ...edge, action: 'down' });
+  for (let i = 1; i <= 10; i++) await op('mouse', { x: edge.x - i * 40, y: edge.y, action: 'move' });
+  await op('mouse', { x: edge.x - 400, y: edge.y, action: 'up' });
+  await sleep(500);
+  const squeezed = (await read()).native.rect;
+  // Narrower is allowed only if the bar grows rows to keep every icon whole.
+  const fit = (len) => Math.max(0, Math.floor((len - 2 * metrics.padding + metrics.gap) / (metrics.cell + metrics.gap) + 1e-6));
+  const capacity = fit(squeezed.w / scale) * fit(squeezed.h / scale - metrics.extraHeight);
+  check('island: squeezing it narrower wraps the icons into rows instead of clipping them', squeezed.w < cur.w && capacity >= metrics.count, `${cur.w}x${cur.h} to ${squeezed.w}x${squeezed.h} px, room for ${capacity} of ${metrics.count} icons`);
+  // Now squeeze the height too: nothing may give.
+  const bottom = { x: Math.round(squeezed.x + squeezed.w / 2), y: squeezed.y + squeezed.h - 2 };
+  await op('mouse', { ...bottom, action: 'move' });
+  await sleep(150);
+  await op('mouse', { ...bottom, action: 'down' });
+  for (let i = 1; i <= 8; i++) await op('mouse', { x: bottom.x, y: bottom.y - i * 20, action: 'move' });
+  await op('mouse', { x: bottom.x, y: bottom.y - 160, action: 'up' });
+  await sleep(500);
+  const clamped = (await read()).native.rect;
+  const left = fit(clamped.w / scale) * fit(clamped.h / scale - metrics.extraHeight);
+  check('island: at its minimum size it refuses to shrink further', left >= metrics.count, `${clamped.w}x${clamped.h} px, room for ${left} of ${metrics.count} icons`);
+  globalThis.islandWrapped = clamped;
+  await op('mouse', { x: 40, y: 900, action: 'move' });
+});
+
 test('idle', async () => {
   const s = await state();
   for (const w of s.webviews) if (w.label.startsWith('chat-')) await op('close_panel', { label: w.label });
+  for (const w of (await state()).webviews) if (w.label !== 'island') await op('close_webview', { label: w.label }).catch(() => {});
   await op('minimize');
-  await sleep(6000);
+  await sleep(8000);
   const tray = await state();
   check('idle: with nothing open, minimizing leaves no webview behind', tray.webviews.length === 0, tray.webviews.map((w) => w.label).join());
-  globalThis.idlePid = tray.pid;
+  // Memory and CPU of the whole process tree while it sits in the tray (PRD 11.1).
+  const script = `$root=${tray.pid}; $all=Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId; $ids=@($root); do { $n=$ids.Count; $ids=@($ids + ($all | Where-Object { $ids -contains $_.ParentProcessId } | ForEach-Object { $_.ProcessId }) | Select-Object -Unique) } while ($ids.Count -gt $n); $ps=@(Get-Process -Id $ids -ErrorAction SilentlyContinue); @{ count=$ps.Count; names=($ps | ForEach-Object { $_.ProcessName }) -join ','; ws=($ps | Measure-Object WorkingSet64 -Sum).Sum; private=($ps | Measure-Object PrivateMemorySize64 -Sum).Sum; cpu=($ps | ForEach-Object { $_.TotalProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum; cores=[Environment]::ProcessorCount } | ConvertTo-Json -Compress`;
+  const sample = () => JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', script]).toString());
+  const first = sample();
+  const began = Date.now();
+  await sleep(20000);
+  const second = sample();
+  const seconds = (Date.now() - began) / 1000;
+  const oneCore = ((second.cpu - first.cpu) / (seconds * 1000)) * 100;
+  const ofMachine = oneCore / second.cores;
+  const mb = (bytes) => bytes / 1024 / 1024;
+  check('idle: only the native process is left in the tray', second.count === 1, second.names);
+  check('performance: idle memory under 100 MB (target 60)', mb(second.private) < 100 && mb(second.ws) < 100, `private ${mb(second.private).toFixed(1)} MB, working set ${mb(second.ws).toFixed(1)} MB`);
+  check('performance: idle CPU under 1.5% (target 0.5%)', ofMachine < 1.5, `${ofMachine.toFixed(3)}% of the machine, ${oneCore.toFixed(3)}% of one core over ${seconds.toFixed(0)} s`);
+  globalThis.idle = { privateMb: mb(second.private), workingSetMb: mb(second.ws), cpuMachinePct: ofMachine, cpuCorePct: oneCore, processes: second.names };
+  // Hotkeys keep working from the tray, with no window on screen.
+  const hotkey = tray.hotkeys.find((h) => h.action.kind === 'new_window');
+  if (hotkey?.state === 'registered') {
+    let fired = false;
+    for (let attempt = 0; attempt < 3 && !fired; attempt++) {
+      await press(hotkey.combo);
+      fired = await waitFor('the overlay', async () => (await state()).pendingSelections === 1, 2500).then(() => true, () => false);
+    }
+    check(`idle: ${hotkey.combo} still starts a new Window from the tray`, fired);
+    await op('cancel_selection');
+  }
 });
 
 // ── Runner ────────────────────────────────────────────────────────────────────────────────
@@ -580,7 +944,7 @@ try {
   }
 }
 const failed = results.filter((r) => !r.ok);
-writeFileSync(join(out, 'report.json'), JSON.stringify({ exe, dataDir, at: new Date().toISOString(), passed: results.length - failed.length, failed: failed.length, results }, null, 2));
+writeFileSync(join(out, 'report.json'), JSON.stringify({ exe, dataDir, at: new Date().toISOString(), idle: globalThis.idle ?? null, passed: results.length - failed.length, failed: failed.length, results }, null, 2));
 console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Report: ${join(out, 'report.json')}`);
 if (globalThis.idlePid) console.log(`idle pid for memory checks: ${globalThis.idlePid}`);
 process.exit(failed.length ? 1 : 0);

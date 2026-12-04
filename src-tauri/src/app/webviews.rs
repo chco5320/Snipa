@@ -28,7 +28,7 @@ const TOAST_SIZE: (f64, f64) = (372.0, 124.0);
 const DIALOG_SIZE: (f64, f64) = (440.0, 232.0);
 const SETTINGS_SIZE: (f64, f64) = (1000.0, 700.0);
 const EDITOR_SIZE: (f64, f64) = (1120.0, 780.0);
-const TINY_SIZE: (f64, f64) = (360.0, 132.0);
+const TINY_SIZE: (f64, f64) = (380.0, 56.0);
 const COLLAPSED_SIZE: (f64, f64) = (320.0, 44.0);
 /// Gap between a docked panel and the monitor edge, CSS px.
 const DOCK_MARGIN: f64 = 12.0;
@@ -631,7 +631,7 @@ mod tests {
         let full = panel_geometry(&m, PanelSize::Full, 0);
         assert_eq!((full.x, full.y, full.w, full.h), (0, 0, 1920, 1152));
         let tiny = panel_geometry(&m, PanelSize::Tiny, 0);
-        assert_eq!((tiny.w, tiny.h), (360, 132));
+        assert_eq!((tiny.w, tiny.h), (380, 56));
         assert_eq!(tiny.x + tiny.w, 1920 - 12);
         assert_eq!(tiny.y + tiny.h, 1152 - 12);
     }

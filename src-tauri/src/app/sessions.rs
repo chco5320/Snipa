@@ -170,6 +170,9 @@ pub async fn begin_selection(core: &CoreRef, purpose: SelectionPurpose, mode: Se
         selections.insert(token, PendingSelection { purpose, frozen: frozen.clone(), origin: (origin.x, origin.y) });
     }
     let accent = winutil::parse_hex(&core.settings.get().accent);
+    // The frozen picture has no Snipa frames in it; live ones floating above the dimmed overlay
+    // would still react to the pointer, so they step aside until the selection ends.
+    core.overlay.set_all_visible(false);
     core.overlay.begin_selection(SelectionRequest { token, mode, frozen, origin: (origin.x, origin.y), accent });
     let ms = trigger.elapsed().as_secs_f64() * 1000.0;
     core.metrics.lock().overlay_ms = Some(ms);
@@ -1430,10 +1433,18 @@ fn log_err<T>(what: &str, result: IpcResult<T>) {
     }
 }
 
+/// Bring the AI Window frames back after a selection (unless Snipa went to the tray meanwhile).
+fn frames_back(core: &CoreRef) {
+    if !core.minimized.load(std::sync::atomic::Ordering::SeqCst) {
+        core.overlay.set_all_visible(true);
+    }
+}
+
 pub async fn handle_overlay(core: &CoreRef, event: OverlayEvent) {
     match event {
         OverlayEvent::SelectionDone { token, rect, shape } => {
             let Some(selection) = core.selections.lock().remove(&token) else { return };
+            frames_back(core);
             match selection.purpose {
                 SelectionPurpose::NewWindow => {
                     if let Err(e) = create_window(core, rect, WindowKind::Region) {
@@ -1449,6 +1460,9 @@ pub async fn handle_overlay(core: &CoreRef, event: OverlayEvent) {
         }
         OverlayEvent::SelectionCancelled { token } => {
             core.selections.lock().remove(&token);
+            if core.selections.lock().is_empty() {
+                frames_back(core);
+            }
         }
         OverlayEvent::FrameRectChanged { id, rect, done } => {
             let has_qc = {

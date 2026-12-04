@@ -97,6 +97,7 @@ async fn state(State(core): State<CoreRef>) -> Json<Value> {
     let generations = core.gens.lock().len();
     let pending_selections = core.selections.lock().len();
     let metrics = core.metrics.lock().clone();
+    let island_metrics = core.ui.lock().island_metrics;
     Json(json!({
         "pid": std::process::id(),
         "windows": core.window_infos(),
@@ -117,6 +118,7 @@ async fn state(State(core): State<CoreRef>) -> Json<Value> {
         "minimized": core.minimized.load(std::sync::atomic::Ordering::SeqCst),
         "mcp": mcp_host::info(&core).await,
         "dataDir": core.paths.root().to_string_lossy(),
+        "islandMetrics": island_metrics,
     }))
 }
 
@@ -224,6 +226,34 @@ async fn dispatch(core: &CoreRef, body: &Value) -> IpcResult<Value> {
             lifecycle::sync_island(core);
             core.emit(EVT_SETTINGS, settings);
             Ok(Value::Null)
+        }
+        "close_webview" => {
+            webviews::close_label(core, &arg::<String>(body, "label")?);
+            Ok(Value::Null)
+        }
+        "ocr_file" => {
+            // Read an image file with local OCR and report the text and how much personal data it holds.
+            let path: String = arg(body, "path")?;
+            let result = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Value> {
+                let frame = crate::imaging::load(std::path::Path::new(&path))?;
+                let ocr = crate::win32::ocr::recognize(&frame)?;
+                let pii = crate::win32::ocr::find_pii(&ocr);
+                Ok(json!({ "text": ocr.text, "pii": pii.len(), "width": frame.width, "height": frame.height }))
+            })
+            .await
+            .map_err(IpcError::internal)?
+            .map_err(|e| IpcError::new("io", format!("{e:#}")))?;
+            Ok(result)
+        }
+        "export_thread" => {
+            let thread = core.db.get_thread(arg(body, "threadId")?)?.ok_or_else(|| IpcError::not_found("thread"))?;
+            let configured = core.settings.get().send_to_config.file_dir;
+            let dir: std::path::PathBuf = if configured.trim().is_empty() { crate::storage::paths::Paths::default_export_dir() } else { configured.trim().into() };
+            let path = tauri::async_runtime::spawn_blocking(move || crate::mcp::export::thread_to_markdown(&thread, &dir))
+                .await
+                .map_err(IpcError::internal)?
+                .map_err(|e| IpcError::new("io", format!("{e:#}")))?;
+            Ok(json!(path.to_string_lossy()))
         }
         "secret" => {
             core.vault.set(&arg::<String>(body, "name")?, &arg::<String>(body, "value")?)?;

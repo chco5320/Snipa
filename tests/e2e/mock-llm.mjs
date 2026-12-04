@@ -10,6 +10,7 @@
 //   POST /v1beta/models/<model>:streamGenerateContent      Gemini (SSE)
 //   GET  /requests   every recorded request     POST /reset   forget them
 //   POST /config     { ttftMs, chunkMs, chunks, fail }  tune the next answers
+//   POST /hook       a webhook target; GET /hooks lists what arrived
 import { createServer } from 'node:http';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +21,7 @@ if (dumpDir) mkdirSync(dumpDir, { recursive: true });
 
 const config = { ttftMs: 120, chunkMs: 40, chunks: 8, fail: null };
 let requests = [];
+let hooks = [];
 let counter = 0;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -148,12 +150,14 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify(value));
   };
   if (req.method === 'GET' && url.pathname === '/requests') return json(200, requests);
+  if (req.method === 'GET' && url.pathname === '/hooks') return json(200, hooks);
   if (req.method === 'GET' && url.pathname === '/health') return json(200, { ok: true });
   if (req.method === 'GET' && url.pathname === '/v1/models') return json(200, { object: 'list', data: [{ id: 'mock-fast', object: 'model' }] });
   if (req.method !== 'POST') return json(404, { error: 'not found' });
   const raw = await readBody(req);
   if (url.pathname === '/reset') {
     requests = [];
+    hooks = [];
     counter = 0;
     return json(200, { ok: true });
   }
@@ -166,6 +170,11 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/config') {
     Object.assign(config, body);
     return json(200, config);
+  }
+  // A stand-in for a Discord / Slack / plain HTTP webhook.
+  if (url.pathname.startsWith('/hook')) {
+    hooks.push({ at: Date.now(), path: url.pathname, body });
+    return json(200, { ok: true });
   }
 
   const record = { n: ++counter, path: url.pathname, at: Date.now(), turns: [], media: [], sentChunks: 0, completed: false, aborted: false, headers: { auth: Boolean(req.headers.authorization || req.headers['x-api-key'] || req.headers['x-goog-api-key'] || url.searchParams.get('key')), anthropicVersion: req.headers['anthropic-version'] ?? null } };
