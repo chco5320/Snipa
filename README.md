@@ -7,6 +7,8 @@ chat panel, with your own API key, without leaving the app you are working in.
 Snipa also replaces the classic Snipping Tool: rectangle, freeform, window and full-screen snips
 with a markup editor, local OCR, redaction and pinning, and no AI in the path unless you ask.
 
+**[⬇ Download Snipa for Windows (.exe installer)](https://github.com/chco5320/Snipa/releases/latest)**
+
 > Status: `0.1.0`. Built and verified on Windows 11 (x64). See [What is verified](#what-is-verified)
 > for exactly what has and has not been tested.
 
