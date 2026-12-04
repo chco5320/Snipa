@@ -100,7 +100,10 @@ fn island_changed(core: &CoreRef, window: &tauri::Window, resized: bool) {
     if resized && !island_event_is_ours(core) && !core.settings.get().island.collapsed {
         if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
             if size.width > 0 && size.height > 0 {
-                core.ui.lock().island_user_size = Some((size.width as f64 / scale, size.height as f64 / scale));
+                // The remembered size is the icon grid alone, without the options row below it.
+                let mut ui = core.ui.lock();
+                let extra = ui.island_metrics.map(|m| m.extra_height).unwrap_or(0.0);
+                ui.island_user_size = Some((size.width as f64 / scale, (size.height as f64 / scale - extra).max(1.0)));
             }
         }
     }

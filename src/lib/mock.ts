@@ -174,7 +174,10 @@ const defaults: Record<string, Handler> = {
   start_classic_snip: () => undefined,
   capture_all: () => mockState.windows.length,
   toggle_fullscreen: () => (mockState.windows.some((w) => w.kind === 'fullscreen') ? 'exited' : mockState.windows.length ? 'needs_confirm' : 'entered'),
-  set_island_collapsed: ({ collapsed }) => void (mockState.settings.island.collapsed = collapsed as boolean),
+  set_island_collapsed: ({ collapsed }) => {
+    mockState.settings.island.collapsed = collapsed as boolean;
+    mockEmitLocal('snipa://settings', mockState.settings);
+  },
   list_windows: () => mockState.windows,
   close_window: ({ id }) => {
     mockState.windows = mockState.windows.filter((w) => w.id !== id);
@@ -189,7 +192,20 @@ const defaults: Record<string, Handler> = {
   },
   get_quick_context: ({ windowId }) => mockState.quickContext.get(windowId as number) ?? null,
   get_thread: ({ threadId }) => mockState.threads.get(threadId as number) ?? reject('not_found', 'Thread not found'),
-  new_thread: () => Date.now(),
+  new_thread: ({ windowId }) => {
+    // Like the real backend: the Window moves to a fresh, empty thread.
+    const w = mockState.windows.find((x) => x.id === windowId);
+    if (!w) return reject('not_found', 'Window not found');
+    const id = Date.now();
+    mockState.threads.set(id, {
+      id, windowId: w.id, title: `Window ${w.id}`, color: w.color, protocol: w.protocol, provider: w.provider, model: w.model,
+      createdAt: id, updatedAt: id, turns: [],
+    });
+    w.threadId = id;
+    w.unread = false;
+    emitWindows();
+    return id;
+  },
   get_panel_state: ({ label }) => mockState.panels.get(label as string) ?? { label, size: 'mid', collapsed: false },
   set_panel_size: ({ label, size }) => {
     const next = { ...(mockState.panels.get(label as string) ?? { label: label as string, collapsed: false }), size } as PanelState;

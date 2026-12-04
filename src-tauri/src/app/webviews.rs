@@ -180,12 +180,20 @@ fn island_monitor(core: &Core) -> MonitorInfo {
 /// Fallback bar size before the frontend reports its grid.
 const ISLAND_DEFAULT: (f64, f64) = (460.0, 52.0);
 
-/// Logical size the expanded bar should have right now.
+/// Logical size the expanded bar should have right now: the user's chosen grid (or the single
+/// row) plus whatever sits below the icons, so opening and closing the options row grows and
+/// shrinks the window by exactly its height.
 pub fn island_expanded_size(core: &Core) -> (f64, f64) {
     let ui = core.ui.lock();
     match (ui.island_metrics, ui.island_user_size) {
-        (Some(m), Some((w, h))) => m.clamp(w, h),
-        (Some(m), None) => m.natural_size(),
+        (Some(m), user) => {
+            let grid = IslandMetrics { extra_height: 0.0, ..m };
+            let (w, h) = match user {
+                Some((w, h)) => grid.clamp(w, h),
+                None => grid.natural_size(),
+            };
+            (w, h + m.extra_height)
+        }
         (None, Some(size)) => size,
         (None, None) => ISLAND_DEFAULT,
     }
