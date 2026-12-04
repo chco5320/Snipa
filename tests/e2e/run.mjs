@@ -126,6 +126,30 @@ test('island', async () => {
   check('island: expands back to the bar', true);
 });
 
+test('hardware-prompt', async () => {
+  // The first recording asks once before looking at the hardware (PRD 6.2).
+  const id = await op('create_window', region(0));
+  const started = op('record', { id, seconds: 1 }).catch((e) => ({ error: e.message }));
+  const asked = await waitFor('the permission dialog', async () => (await state()).dialog, 5000).catch(() => null);
+  check('recording: the first recording asks for the hardware check in the PRD wording', asked?.body === 'Allow Snipa to check your CPU, RAM, and GPU encoder specs to calculate the maximum safe recording length for this PC?' && asked.confirmLabel === 'Allow Hardware Check' && asked.cancelLabel === 'Use Standard Laptop Defaults', asked?.body);
+  if (asked) await op('dialog', { confirmed: true });
+  await started;
+  const s = await state();
+  const cap = s.settings.recording.cap;
+  check('recording: allowing it computes a cap from this PC', s.settings.recording.permission === 'allowed' && cap.fromHardware === true && cap.maxSeconds >= 15 && cap.maxSeconds <= 60 && cap.maxPayloadBytes <= 15 * 1024 * 1024, cap.summary);
+  await waitFor('the recording to end', async () => (await state()).windows[0]?.status !== 'recording', 15000).catch(() => null);
+  await idle();
+  const again = op('record', { id, seconds: 1 }).catch(() => null);
+  await sleep(600);
+  const afterDialog = await state();
+  check('recording: it does not ask a second time', !afterDialog.dialog);
+  check('dialog: answering it gives the keyboard back to the app that had it', !afterDialog.foregroundIsSnipa);
+  await again;
+  await waitFor('the recording to end', async () => (await state()).windows[0]?.status !== 'recording', 15000).catch(() => null);
+  await idle();
+  await op('close', { id });
+});
+
 test('setup', async () => {
   await op('settings', {
     patch: {
@@ -677,6 +701,8 @@ test('redaction', async () => {
 });
 
 test('esc', async () => {
+  // Saved-thread panels from earlier checks dock in the same place; clear them first.
+  for (const w of (await state()).webviews) if (w.label.startsWith('chat-')) await op('close_webview', { label: w.label });
   const id = await op('create_window', region(1));
   // Esc in an engaged Quick-Context box cancels the box only.
   await mock.reset();

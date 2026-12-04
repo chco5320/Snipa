@@ -60,8 +60,15 @@ pub async fn ask(core: &CoreRef, kind: DialogKind, title: &str, body: &str, conf
         confirm_label: confirm.into(),
         cancel_label: cancel.into(),
     };
-    if let Some(previous) = core.dialog.lock().replace(PendingDialog { request: request.clone(), reply }) {
+    // The dialog takes the keyboard; remember whose it was so it can go back afterwards.
+    let foreground = winutil::foreground();
+    let mut previous_foreground = if winutil::owned_by_this_process(foreground) { 0 } else { foreground };
+    if let Some(previous) = core.dialog.lock().replace(PendingDialog { request: request.clone(), reply, previous_foreground }) {
         let _ = previous.reply.send(false);
+        previous_foreground = previous.previous_foreground;
+        if let Some(current) = core.dialog.lock().as_mut() {
+            current.previous_foreground = previous_foreground;
+        }
     }
     webviews::show_dialog(core);
     core.emit(EVT_DIALOG, request);
@@ -80,6 +87,9 @@ pub fn dialog_respond(core: &CoreRef, id: Option<&str>, confirmed: bool) {
     if let Some(pending) = pending {
         let _ = pending.reply.send(confirmed);
         webviews::hide_label(core, webviews::DIALOG);
+        if pending.previous_foreground != 0 {
+            winutil::set_foreground(pending.previous_foreground);
+        }
     }
 }
 

@@ -111,6 +111,8 @@ pub struct Metrics {
 pub struct PendingDialog {
     pub request: DialogRequest,
     pub reply: oneshot::Sender<bool>,
+    /// The window that had the keyboard before the dialog took it (0 when it was one of ours).
+    pub previous_foreground: isize,
 }
 
 /// Why a selection overlay was opened.
