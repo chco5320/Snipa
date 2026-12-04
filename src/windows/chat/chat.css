@@ -1,0 +1,159 @@
+/*
+ * Agent Chat Panel. One island fills the window; cards are the only raised surface inside it.
+ * --panel-alpha (settings.chat.panelOpacity) thins the surfaces and leaves the text solid.
+ */
+.chat, .chat-pill, .chat-tab {
+  --surface: color-mix(in oklab, var(--bg) calc(var(--panel-alpha, 1) * 100%), transparent);
+  --surface-raised: color-mix(in oklab, var(--bg-raised) calc(var(--panel-alpha, 1) * 100%), transparent);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.chat { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+
+/* Header: the drag region. */
+.chat-header { flex: none; display: flex; align-items: center; gap: var(--space-2); height: 44px; padding: 0 var(--space-2) 0 var(--space-3); }
+.chat-header__space { align-self: stretch; }
+.chat-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; }
+.chat-title { margin: 0; min-width: 0; font-size: var(--text-body); font-weight: 600; line-height: 1.3; }
+.chat-actions { flex: none; display: flex; align-items: center; gap: 2px; }
+.menu-anchor { display: inline-flex; }
+
+/* Thread */
+.chat-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+.chat-thread { flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 0 var(--space-2) var(--space-2); }
+.chat-thread__inner { min-height: 100%; display: flex; flex-direction: column; gap: var(--space-2); }
+.chat-empty { margin: auto; max-width: 34ch; padding: var(--space-4) var(--space-3); color: var(--text-muted); text-align: center; text-wrap: balance; }
+
+.card {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-field);
+  background: var(--surface-raised);
+}
+.card__head { display: flex; align-items: flex-start; gap: 12px; min-height: var(--control-sm); }
+.card__what { flex: 1 1 auto; min-width: 0; align-self: center; display: flex; flex-direction: column; gap: 2px; }
+.card__context { margin: 0; color: var(--text); font-weight: 500; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card__meta { margin: 0; display: flex; gap: var(--space-2); color: var(--text-faint); }
+
+.thumb {
+  flex: none; width: 76px; height: 52px;
+  border-radius: var(--radius-inner); overflow: hidden;
+  background: var(--bg-sunken);
+  cursor: zoom-in;
+}
+.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+.card__recording { display: flex; flex-direction: column; gap: var(--space-2); }
+.frames { margin: 0; padding: 0 0 2px; list-style: none; display: flex; gap: var(--space-2); overflow-x: auto; }
+.frames li { flex: none; display: flex; flex-direction: column; gap: 2px; }
+.frames__time { color: var(--text-faint); font-size: var(--text-meta); }
+.clip { display: block; max-width: 100%; max-height: 180px; border-radius: var(--radius); background: var(--bg-sunken); }
+
+/* Answer */
+.answer { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.answer + .answer { padding-top: 12px; box-shadow: inset 0 1px 0 var(--line); }
+.answer--hidden { flex-direction: row; align-items: center; font-size: var(--text-meta); }
+.answer__waiting { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-meta); }
+.answer__state { display: flex; align-items: center; gap: 12px; }
+.answer__state-text { flex: 1 1 auto; min-width: 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.answer__state[data-tone='alert'] .answer__state-text { color: var(--alert); }
+.answer__foot { display: flex; align-items: center; gap: 2px; margin: -2px -6px -6px 0; }
+.answer__model { flex: 1 1 auto; min-width: 0; color: var(--text-faint); font-size: var(--text-meta); }
+
+/* Jump to latest floats over the thread like a popover. */
+.chat-jump {
+  position: absolute; left: 0; right: 0; bottom: var(--space-2); z-index: 10;
+  width: fit-content; margin-inline: auto;
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-overlay);
+}
+
+.chat-notice { flex: none; margin: 0; padding: 0 var(--space-3) 6px; color: var(--text-muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
+.chat-notice[data-tone='alert'] { color: var(--alert); }
+
+/* Composer: one field that holds the text and its single filled action. */
+.composer {
+  flex: none; display: flex; align-items: flex-end; gap: var(--space-2);
+  margin: 0 var(--space-2) var(--space-2); padding: 6px 6px 6px 14px;
+  border-radius: var(--radius-field);
+  background: var(--tone-1);
+  transition: background var(--duration-fast) var(--ease-out);
+}
+.composer:focus-within { background: var(--tone-2); box-shadow: inset 0 0 0 1px var(--accent); }
+.composer__input {
+  flex: 1 1 auto; min-width: 0;
+  field-sizing: content;
+  min-height: var(--control-md); max-height: 35vh;
+  padding: 8px 0; border: 0; background: transparent; resize: none;
+  color: var(--text); line-height: 20px;
+  user-select: text; cursor: text;
+}
+.composer__input::placeholder { color: var(--text-faint); }
+/* The field carries the focus state for its text area. */
+.composer__input:focus-visible { outline: none; }
+
+/* Menus and the model popover */
+.menu {
+  position: absolute; z-index: 20;
+  min-width: 208px; max-width: calc(100% - 16px); max-height: calc(100% - 56px);
+  overflow-y: auto; padding: 4px;
+  border-radius: var(--radius-field);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-overlay);
+}
+.menu-item {
+  display: flex; align-items: center; gap: var(--space-2);
+  width: 100%; min-height: 32px; padding: 4px 10px;
+  border-radius: var(--radius);
+  color: var(--text); text-align: left;
+}
+.menu-item:disabled { opacity: 0.45; cursor: default; }
+.menu-item:focus-visible { outline-offset: -2px; }
+.menu-item__icon { flex: none; display: grid; color: var(--text-muted); }
+.menu-item__label { flex: none; }
+.menu-item__hint { flex: 1 1 auto; min-width: 0; color: var(--text-faint); font-size: var(--text-meta); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-item__check { flex: none; width: 14px; margin-left: auto; display: grid; color: var(--accent); }
+.menu-item__hint + .menu-item__check { margin-left: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .menu-item:hover:not(:disabled) { background: var(--tone-1); }
+}
+.menu-group + .menu-group { margin-top: 4px; }
+.menu-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 10px 4px; color: var(--text-muted); font-size: var(--text-meta); font-weight: 500; }
+.menu-heading__note { color: var(--text-faint); font-weight: 400; text-align: right; }
+.menu-note { margin: 0; padding: 4px 10px 8px; color: var(--text-faint); font-size: var(--text-meta); }
+.menu-loading { display: grid; place-items: center; padding: var(--space-3); }
+.menu-custom { margin-top: 4px; padding: 8px 10px 10px; box-shadow: inset 0 1px 0 var(--line); }
+.menu-custom__label { display: block; margin-bottom: 6px; color: var(--text-muted); font-size: var(--text-meta); font-weight: 500; }
+.menu-custom__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.menu-custom__row select { grid-column: 1 / -1; }
+.menu-custom__row .field { height: var(--control-sm); font-size: var(--text-meta); }
+
+/* Enlarged capture, inside the panel. */
+.lightbox {
+  position: absolute; inset: 0; z-index: 30;
+  display: grid; place-items: center; padding: var(--space-3);
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--bg-sunken) 94%, transparent);
+  cursor: zoom-out;
+}
+.lightbox img { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; border-radius: var(--radius); }
+.lightbox__close { position: absolute; top: var(--space-2); right: var(--space-2); }
+
+/* Tiny pill and collapsed tab: dot, status, first line of the latest answer. */
+.chat-pill, .chat-tab {
+  width: 100%; height: 100%;
+  display: flex; align-items: center; gap: var(--space-2);
+  border-radius: var(--radius-pill);
+  overflow: hidden; text-align: left;
+}
+.chat-pill { padding: 0 6px 0 14px; }
+.chat-tab { padding: 0 var(--space-3) 0 14px; color: var(--text); }
+.chat-tab:focus-visible { outline-offset: -2px; }
+.chat-preview__status { flex: none; color: var(--text-muted); font-size: var(--text-meta); font-weight: 500; }
+.chat-preview__status[data-busy='true'] { color: var(--accent); }
+.chat-preview__line { flex: 1 1 auto; min-width: 0; }
+/* A tab docked on a side edge is tall and narrow: run the same line down it. */
+@media (max-aspect-ratio: 2 / 3) {
+  .chat-tab { writing-mode: vertical-rl; padding: 14px 0 var(--space-3); }
+}
