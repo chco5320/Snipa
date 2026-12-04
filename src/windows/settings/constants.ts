@@ -71,4 +71,5 @@ export function hotkeyId(action: HotkeyAction): string {
   return 'slot' in action ? `${action.kind}-${action.slot}` : action.kind;
 }
 
-export const PROJECT_URL = 'https://github.com/chco5320/snipa';
+/** Where the source lives. Empty until the repository is published; the About row hides itself. */
+export const PROJECT_URL: string = '';
