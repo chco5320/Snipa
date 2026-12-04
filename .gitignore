@@ -10,3 +10,4 @@ playwright-report/
 .env
 .env.*
 /.e2e/
+src-tauri/target-check/
