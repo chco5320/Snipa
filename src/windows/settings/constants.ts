@@ -72,4 +72,4 @@ export function hotkeyId(action: HotkeyAction): string {
 }
 
 /** Where the source lives. Empty until the repository is published; the About row hides itself. */
-export const PROJECT_URL: string = '';
+export const PROJECT_URL: string = 'https://github.com/chco5320/Snipa';

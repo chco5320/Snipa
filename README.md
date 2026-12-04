@@ -143,6 +143,8 @@ Requirements: Windows 10 1903 or newer (Windows 11 recommended), [Node.js](https
 Install the "Desktop development with C++" workload of Visual Studio Build Tools, then:
 
 ```powershell
+git clone https://github.com/chco5320/Snipa.git
+cd Snipa
 npm install
 npm run tauri build
 ```
@@ -161,6 +163,7 @@ winget install BrechtSanders.WinLibs.POSIX.UCRT
 Then, in Git Bash:
 
 ```bash
+git clone https://github.com/chco5320/Snipa.git && cd Snipa
 source scripts/env.sh     # puts cargo and MinGW (gcc, windres) on PATH for this shell
 npm install
 npm run tauri build
