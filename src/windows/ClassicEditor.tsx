@@ -20,7 +20,7 @@ import {
 import { CloseGuard, type InkSetting, type PiiState, RedactPanel, SaveAsMenu, ToolOptions } from './editor/parts';
 import { canvasRenderer, type ChromePalette, type EditorRenderer, type LoadedImage, type ViewTransform } from './editor/render';
 import { MARKER_INKS, PEN_INKS, TOOLS } from './editor/tools';
-import { closeOwnWindow, useBootstrapTheme } from './settings/windowing';
+import { closeOwnWindow, onOwnCloseRequest, useBootstrapTheme } from './settings/windowing';
 import './editor/editor.css';
 
 /** Breathing room around the image at fit zoom, and pointer tolerances, all in CSS pixels. */
@@ -494,6 +494,13 @@ export default function ClassicEditor({ renderer = canvasRenderer }: { renderer?
     if (dirty) setGuard(true);
     else void closeOwnWindow();
   };
+  // Alt+F4 and the taskbar's Close go through the same unsaved-changes guard.
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  useEffect(() => onOwnCloseRequest(() => {
+    if (dirtyRef.current) setGuard(true);
+    return !dirtyRef.current;
+  }), []);
   const saveAndClose = async () => {
     if (await run(async () => {
       await writeSnip();

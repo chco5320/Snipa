@@ -8,9 +8,29 @@ import { api, isTauri, on } from '../../lib/ipc';
 import { applyTheme } from '../../lib/theme';
 import type { Bootstrap } from '../../lib/types';
 
-/** Close the webview window this view lives in. */
+/** Close the webview window this view lives in, without asking (the caller has already decided). */
 export async function closeOwnWindow(): Promise<void> {
-  if (isTauri) await getCurrentWindow().close();
+  if (isTauri) await getCurrentWindow().destroy();
+}
+
+/**
+ * Hear about a close that did not come from the view's own button (Alt+F4, the taskbar). Return
+ * `false` from `allow` to keep the window open. Returns the unsubscribe function.
+ */
+export function onOwnCloseRequest(allow: () => boolean): () => void {
+  if (!isTauri) return () => undefined;
+  let off: (() => void) | undefined;
+  let gone = false;
+  void getCurrentWindow().onCloseRequested((event) => {
+    if (!allow()) event.preventDefault();
+  }).then((unlisten) => {
+    if (gone) unlisten();
+    else off = unlisten;
+  });
+  return () => {
+    gone = true;
+    off?.();
+  };
 }
 
 /** Begin a native window move from a pointer press (pinned snips drag from anywhere). */
