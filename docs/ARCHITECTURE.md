@@ -119,13 +119,66 @@ Rules for UI code:
 
 `SNIPA_DATA_DIR` moves the data root (tests and end-to-end runs use a temp folder).
 
+## The glue layer (`src-tauri/src/app/`)
+
+| File | Owns |
+|---|---|
+| `mod.rs` | Start-up order, logging, the `snipamedia` scheme, the overlay and hotkey event pumps |
+| `state.rs` | `Core`: the one shared state object (`Arc<Core>`), live Windows, generations, UI geometry |
+| `sessions.rs` | The core loop: Windows, capture, Quick-Context, generations, follow-ups, recording, panels |
+| `classic.rs` | Classic snips: freeze, flatten, clipboard, auto-save, toast, OCR, editor saves, pin, Ask AI |
+| `webviews.rs` | Creating, placing and sizing every WebView window; panel presets and cascade |
+| `lifecycle.rs` | Applying settings, island geometry, minimize / restore / quit, window events |
+| `commands.rs` | Every `#[tauri::command]`, named exactly as in `src/lib/ipc.ts` |
+| `winutil.rs` | Small Win32 helpers: no-activate styles, capture exclusion, the move / size subclass, input injection for tests |
+| `mcp_host.rs` | Connects the MCP server to live Windows and the approval dialog |
+| `tray.rs` | Tray icon and menu |
+| `e2e.rs` | The loopback control endpoint used by `tests/e2e` (only with `SNIPA_E2E=1`) |
+
+Rules that keep it deadlock-free:
+
+* Tauri window getters and `SetWindowPos` talk to the UI thread. Never call them while holding a
+  `Core` lock: read the window state first, then lock.
+* Lock order is `windows` before `gens`.
+* WebView windows are created from async tasks, never inside a synchronous callback running on
+  the UI thread (tray and single-instance handlers spawn onto the runtime).
+
+### Generations
+
+Each answer in flight is a `Generation` keyed by its answer turn id, with a cancel token and a
+run id. Plan B removes the entry, deletes the old answer turn and starts a new run on the same
+image; the superseded task finds its entry gone and exits without writing. Plan A stores the
+typed context on the Window until the first answer ends, then sends it as a follow-up.
+
+The transcript sent to a provider keeps user turns whose answer finished, drops turns whose
+answer was cancelled or failed, merges consecutive user turns, and loads image bytes only for
+turns inside the Sliding Vision Window.
+
+### Focus
+
+Snipa's WebView windows carry `WS_EX_NOACTIVATE` so clicking a button never takes the keyboard
+from the app you are in. A small injected script asks the backend for focus when the pointer goes
+down on a text input; the style is re-armed when the window loses focus. Because a no-activate
+window cannot be dragged or resized by the system, a window subclass applies the `WM_MOVING` /
+`WM_SIZING` rectangles itself, and clamps the island so its icons never overlap.
+
+### Idle
+
+Minimizing with no Windows and no editor or settings open destroys every WebView, leaving one
+native process with the tray icon, hotkeys and overlay thread (PRD §11.1 idle budget). The
+island is rebuilt on restore. With Windows open, WebViews are hidden and brought back as they
+were.
+
 ## Environment switches (development only)
 
 | Variable | Effect |
 |---|---|
 | `SNIPA_DATA_DIR` | Data root override |
 | `SNIPA_ALLOW_CAPTURE=1` | Skip `WDA_EXCLUDEFROMCAPTURE` so Snipa's own UI can be screenshotted for visual checks |
-| `SNIPA_E2E=1` | Start the loopback end-to-end control endpoint used by `tests/e2e` |
+| `SNIPA_E2E=1` | Start the loopback control endpoint used by `tests/e2e` (port `SNIPA_E2E_PORT`, default 47901) and skip the single-instance guard |
+| `SNIPA_GEMINI_URL`, `SNIPA_CLAUDE_URL` | Point those providers at a mock server; honoured only with `SNIPA_E2E=1` |
+| `SNIPA_VAULT_PREFIX` | Credential Manager prefix (tests use `SnipaE2E/` so real keys are never touched) |
+| `SNIPA_DEBUG=1` | Verbose logging |
 
 ## Building and testing
 
@@ -136,4 +189,9 @@ npm run tauri dev              # run the app
 npm test                       # Vitest UI tests
 cd src-tauri && cargo test     # Rust unit + integration tests (some drive the real desktop)
 cargo test export_bindings     # regenerate src/lib/bindings from ipc.rs
+node tests/e2e/run.mjs src-tauri/target/release/snipa.exe   # acceptance run against the real app
 ```
+
+The acceptance runner starts a mock model server (`tests/e2e/mock-llm.mjs`) and the app with a
+temporary data folder, then drives it through the control endpoint and real mouse and keyboard
+input. Results land in `report.json` under the `--out` folder.
