@@ -65,7 +65,24 @@ async fn state(State(core): State<CoreRef>) -> Json<Value> {
         .into_iter()
         .map(|(id, rect)| {
             let hwnds: Vec<Value> = core.overlay.frame_hwnds(id).into_iter().map(|h| hwnd_json(HWND(h as *mut _))).collect();
-            json!({ "id": id, "rect": rect, "hwnds": hwnds })
+            // Where the chrome sits on screen, so a test can click the real buttons.
+            let layout = core.overlay.frame_layout(id).map(|l| {
+                let abs = |outer: PhysRect, part: PhysRect| PhysRect::new(outer.x + part.x, outer.y + part.y, part.w, part.h);
+                json!({
+                    "close": l.close,
+                    "pill": l.pill,
+                    "camera": abs(l.pill, l.pill_parts.camera),
+                    "record": abs(l.pill, l.pill_parts.record),
+                    "hint": l.pill_parts.hint_lines,
+                    "spinner": l.spinner,
+                    "alert": l.alert,
+                    "rec": l.rec,
+                    "stop": abs(l.rec, l.rec_parts.stop),
+                    "handles": l.handles.iter().map(|(_, r)| *r).collect::<Vec<_>>(),
+                    "border": l.border.outer,
+                })
+            });
+            json!({ "id": id, "rect": rect, "hwnds": hwnds, "layout": layout })
         })
         .collect();
     let quick_context: Vec<Value> = {
