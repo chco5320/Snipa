@@ -4,7 +4,7 @@ import { emitMock } from '../../../src/lib/ipc';
 import { defaultSettings, mockState, resetMock, setMockHandler } from '../../../src/lib/mock';
 import type { Settings } from '../../../src/lib/types';
 import SettingsModal from '../../../src/windows/SettingsModal';
-import { ACCENTS, DEFAULT_PALETTE } from '../../../src/windows/settings/constants';
+import { ACCENTS, DEFAULT_PALETTE, PROJECT_URL } from '../../../src/windows/settings/constants';
 import { closeOwnWindow } from '../../../src/windows/settings/windowing';
 import { callsTo, lastSettings, openView, seedProtocols } from './helpers';
 
@@ -403,12 +403,16 @@ describe('Settings: Connections', () => {
 });
 
 describe('Settings: About', () => {
-  it('shows the version from the bootstrap, the licence and a project link', async () => {
+  it('shows the version from the bootstrap and the licence, and a project link only when one is set', async () => {
     await open('about');
     expect(screen.getByText('0.1.0-mock')).toBeInTheDocument();
     expect(screen.getByText('MIT')).toBeInTheDocument();
-    const link = screen.getByRole('link', { name: 'Open on GitHub' });
-    fireEvent.click(link);
-    await waitFor(() => expect(callsTo('open_url')).toEqual([{ url: link.getAttribute('href') }]));
+    const link = screen.queryByRole('link', { name: 'Open on GitHub' });
+    if (!PROJECT_URL) {
+      expect(link).toBeNull();
+      return;
+    }
+    fireEvent.click(link!);
+    await waitFor(() => expect(callsTo('open_url')).toEqual([{ url: PROJECT_URL }]));
   });
 });
