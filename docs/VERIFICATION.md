@@ -90,8 +90,9 @@ hotkeys keep working from the tray.
   Quick-Context box is showing.
 * A second launch brings back the running instance instead of starting another.
 * Dialogs give the keyboard back to the app that had it.
-* The installer (5.9 MB, NSIS) is built and contains the executable and `WebView2Loader.dll`.
-  It was not run on the test machine.
+* The installer (5.9 MB, NSIS) installs per-user without admin rights, adds a Start Menu entry
+  and an uninstaller, and the installed copy starts with a fresh data folder, the five built-in
+  protocols and hotkeys substituted where another app held the default.
 
 ## Not verified
 
@@ -105,8 +106,8 @@ These could not be tested here. Treat them as open until someone checks them.
 3. **CLI bridges.** Both bridges are tested against stand-in scripts. The live Claude CLI test
    was left off because it spends a real request, and the Gemini CLI was not installed.
 4. **MCP with third-party clients.** Tested with the project's own HTTP and stdio clients only.
-5. **Installing.** The installer was built and inspected, not installed, and it is not
-   code-signed, so Windows SmartScreen will warn on first run.
+5. **Code signing and upgrades.** The installer is not signed, so Windows SmartScreen will warn
+   when it is downloaded. Installing over an older version and uninstalling were not tested.
 6. **Windows 10** and ARM64 were not tested.
 
 ## Known limitations
