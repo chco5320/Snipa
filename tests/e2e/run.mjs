@@ -434,6 +434,12 @@ test('fullscreen', async () => {
     return s.dialog ? s : null;
   });
   check('full screen: asks before discarding open Windows', outcome === 'needs_confirm' && s.dialog.body === 'Are you sure you want to enter Full Screen? Your current windows will not be saved.' && s.dialog.confirmLabel === 'Continue' && s.dialog.cancelLabel === 'No', s.dialog.body);
+  await op('dialog', { confirmed: false });
+  await sleep(600);
+  const kept = await state();
+  check('full screen: answering No keeps the open Windows', !kept.dialog && kept.windows.length === s.windows.length && kept.windows.every((w) => w.kind !== 'fullscreen'), `${kept.windows.length} Windows`);
+  await op('fullscreen');
+  await waitFor('the dialog again', async () => (await state()).dialog);
   await op('dialog', { confirmed: true });
   const full = await waitFor('full screen', async () => {
     const s = await state();
@@ -721,13 +727,29 @@ test('esc', async () => {
   const [first] = await mock.requests();
   check('esc: in the Quick-Context box it cancels the box, not the request or the Window', engaged && !afterBox.quickContext.length && afterBox.windows.some((w) => w.id === id) && first?.completed && !first.aborted);
   // Esc in the focused chat panel closes that Window.
-  const panel = await waitFor('the panel', async () => webview(await state(), `chat-${id}`)?.native, 4000);
-  await clickAt({ x: Math.round(panel.rect.x + panel.rect.w / 2 - 40), y: panel.rect.y + panel.rect.h - Math.round(45 * 1.25) });
+  // The panel is docked after it is created: wait until it is on screen and has stopped moving.
+  let panel = null;
+  await waitFor('the panel to settle', async () => {
+    const now = webview(await state(), `chat-${id}`)?.native;
+    const still = now?.visible && panel && ['x', 'y', 'w', 'h'].every((k) => now.rect[k] === panel.rect[k]);
+    panel = now;
+    return still;
+  }, 6000);
+  await sleep(400);
+  const target = { x: Math.round(panel.rect.x + panel.rect.w / 2 - 40), y: panel.rect.y + panel.rect.h - Math.round(45 * 1.25) };
+  const before = await state();
+  await clickAt(target);
   const focused = await waitFor('the panel to take the keyboard', async () => {
     const s = await state();
     return webview(s, `chat-${id}`)?.focused && s.foregroundIsSnipa;
   }, 3000).catch(() => false);
-  check('chat: clicking the follow up box gives the panel the keyboard', focused);
+  let why = '';
+  if (!focused) {
+    const s = await state();
+    const w = webview(s, `chat-${id}`);
+    why = JSON.stringify({ target, rect: w?.native?.rect, visible: w?.native?.visible, focused: w?.focused, hwnd: w?.native?.hwnd, exStyle: w?.native?.exStyle, foreground: s.foreground, foregroundIsSnipa: s.foregroundIsSnipa, foregroundBefore: before.foreground, under: await op('window_at', target), others: s.webviews.filter((x) => x.native?.visible).map((x) => x.label) });
+  }
+  check('chat: clicking the follow up box gives the panel the keyboard', focused, why);
   if (focused) {
     for (const ch of 'why') await op('key', { vk: ch.toUpperCase().charCodeAt(0) });
     await sleep(120);
@@ -843,18 +865,34 @@ test('mcp', async () => {
 
 test('island-drag', async () => {
   const read = async () => webview(await state(), 'island');
+  // The bar sizes itself to its content after it loads: start from a bar that has stopped changing.
+  let seen = null;
+  let calm = 0;
+  await waitFor('the island to settle', async () => {
+    const now = (await read()).native.rect;
+    calm = seen && ['x', 'y', 'w', 'h'].every((k) => now[k] === seen[k]) ? calm + 1 : 0;
+    seen = now;
+    return calm >= 5;
+  }, 15000, 250);
   const before = await read();
   const scale = before.scale;
   const r = before.native.rect;
   const grip = { x: Math.round(r.x + 26 * scale), y: Math.round(r.y + r.h / 2) };
   await op('mouse', { ...grip, action: 'move' });
   await op('mouse', { ...grip, action: 'down' });
+  // The move starts where the pointer is once the window has picked the press up, so hold still for a moment first.
+  await sleep(200);
   for (let i = 1; i <= 10; i++) await op('mouse', { x: grip.x - i * 18, y: grip.y - i * 9, action: 'move' });
+  // A hand rests before letting go; without the pause the release can overtake the last move.
+  await sleep(150);
   await op('mouse', { x: grip.x - 180, y: grip.y - 90, action: 'up' });
-  const moved = await waitFor('the island to move', async () => {
-    const w = await read();
-    return w.native.rect.x !== r.x ? w.native.rect : null;
-  }, 3000).catch(() => null);
+  let last = null;
+  const moved = await waitFor('the island to move and come to rest', async () => {
+    const now = (await read()).native.rect;
+    const rested = last && now.x !== r.x && now.x === last.x && now.y === last.y;
+    last = now;
+    return rested ? now : null;
+  }, 4000).catch(() => null);
   check('island: dragging the grip moves the bar', moved && Math.abs(moved.x - (r.x - 180)) <= 6 && Math.abs(moved.y - (r.y - 90)) <= 6 && moved.w === r.w, JSON.stringify(moved));
   await sleep(900);
   const saved = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')).island;

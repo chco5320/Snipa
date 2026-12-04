@@ -178,9 +178,9 @@ npm run dev               # the UI alone in a browser, against an in-memory mock
 ```bash
 npm run typecheck
 npm test                                  # Vitest: UI components against the mock backend
-npx playwright test                       # browser tests of the UI views
+npm run test:e2e                          # Playwright: the UI views in a browser
 cd src-tauri && cargo test                # Rust unit and integration tests
-node tests/e2e/run.mjs src-tauri/target/release/snipa.exe
+npm run test:app -- src-tauri/target/release/snipa.exe   # the real app, end to end
 ```
 
 Some Rust tests and the whole end-to-end run drive the real desktop: they create windows, move
