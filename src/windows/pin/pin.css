@@ -1,0 +1,16 @@
+/* Pinned snip: the image is the window. Controls appear on hover or keyboard focus. */
+.pin { position: relative; width: 100%; height: 100%; overflow: hidden; cursor: grab; }
+.pin:active { cursor: grabbing; }
+.pin-image { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* A hairline keeps a dark pin readable against a dark desktop. */
+.pin::after { content: ''; position: absolute; inset: 0; box-shadow: inset 0 0 0 1px var(--line); pointer-events: none; }
+.pin-error { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: var(--space-3); background: var(--bg); color: var(--alert); text-align: center; }
+
+.pin-controls { position: absolute; top: 6px; right: 6px; z-index: 1; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 12px); padding: 3px 3px 3px 12px; border-radius: var(--radius-pill); background: var(--bg-overlay); box-shadow: var(--shadow-overlay); cursor: default; }
+.pin-opacity { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.pin-opacity .slider { width: 84px; min-width: 40px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .pin-controls { opacity: 0; transition: opacity var(--duration-fast) var(--ease-out); }
+  .pin:hover .pin-controls, .pin-controls:focus-within { opacity: 1; }
+}
