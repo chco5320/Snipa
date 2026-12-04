@@ -1288,9 +1288,7 @@ mod tests {
 
     #[test]
     fn sanitize_repairs_and_clamps() {
-        let mut s = Settings::default();
-        s.fill_opacity = 0.9;
-        s.border_opacity = 0.1;
+        let mut s = Settings { fill_opacity: 0.9, border_opacity: 0.1, ..Default::default() };
         s.window_presets.truncate(2);
         s.hotkeys.capture_window.clear();
         s.classic.delay_s = 7;

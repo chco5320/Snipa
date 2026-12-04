@@ -315,13 +315,11 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 rearm_noactivate(window);
             }
         }
-        WindowEvent::Destroyed => {
-            if is_chat {
-                sessions::panel_closed(&core, &label);
-                let mut ui = core.ui.lock();
-                ui.panels.remove(&label);
-                ui.panel_restore.remove(&label);
-            }
+        WindowEvent::Destroyed if is_chat => {
+            sessions::panel_closed(&core, &label);
+            let mut ui = core.ui.lock();
+            ui.panels.remove(&label);
+            ui.panel_restore.remove(&label);
         }
         _ => {}
     }
