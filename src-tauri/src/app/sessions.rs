@@ -229,9 +229,20 @@ pub fn create_window(core: &CoreRef, rect: PhysRect, kind: WindowKind) -> IpcRes
             tracing::warn!("quick-context window for Window {id}: {e}");
         }
     }
+    prewarm(core, provider);
     core.emit_windows();
     tracing::info!(id, ?rect, ?kind, "window created");
     Ok(id)
+}
+
+/// Open the connection to a provider ahead of the first capture (PRD §11.1 first-token budget).
+/// Sends no key, prompt or pixels.
+pub fn prewarm(core: &CoreRef, provider: ProviderId) {
+    let core = core.clone();
+    tauri::async_runtime::spawn(async move {
+        let settings = core.settings.get();
+        core.router.prewarm(provider, &settings.providers, &settings.privacy).await;
+    });
 }
 
 fn cancel_window_generations(core: &CoreRef, id: u8) {
@@ -301,6 +312,9 @@ pub fn patch_window(core: &CoreRef, id: u8, patch: WindowPatch) -> IpcResult<AiW
         if let Some(provider) = patch.provider {
             if provider != w.provider && patch.model.as_deref().unwrap_or("").is_empty() {
                 w.model = settings.providers.model(provider, settings.providers.default_tier);
+            }
+            if provider != w.provider {
+                prewarm(core, provider);
             }
             w.provider = provider;
         }
