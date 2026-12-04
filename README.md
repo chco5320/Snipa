@@ -151,7 +151,7 @@ npm run tauri build
 ```
 
 The installer is written to `src-tauri\target\release\bundle\nsis\`, and the bare executable to
-`src-tauri\target\release\snipa.exe`.
+`src-tauri\target\release\snipa.exe`. To publish a build for download, see [docs/RELEASING.md](docs/RELEASING.md).
 
 ### With the GNU toolchain (no Visual Studio, no admin rights)
 
