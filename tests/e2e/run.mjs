@@ -67,6 +67,28 @@ const idle = () => waitFor('requests to finish', async () => (await state()).gen
 const webview = (s, label) => s.webviews.find((w) => w.label === label);
 const shown = (s, label) => Boolean(webview(s, label)?.native?.visible);
 const has = (value, bit) => (value & bit) !== 0;
+const center = (r) => ({ x: Math.round(r.x + r.w / 2), y: Math.round(r.y + r.h / 2) });
+const VK = { ctrl: 0x11, alt: 0x12, shift: 0x10, win: 0x5b, space: 0x20, esc: 0x1b, escape: 0x1b, printscreen: 0x2c };
+/** Press a combo such as `Ctrl+Alt+5` with real keyboard input. */
+async function press(combo) {
+  const keys = combo.split('+').map((k) => k.trim().toLowerCase());
+  const main = keys.pop();
+  const vk = VK[main] ?? (/^f\d+$/.test(main) ? 0x6f + Number(main.slice(1)) : main.toUpperCase().charCodeAt(0));
+  await op('key', { vk, modifiers: keys.map((k) => VK[k]) });
+}
+/** Bring a Window's chrome up by moving the pointer into it, then return its chrome layout. */
+async function chromeOf(id) {
+  const frame = (await state()).frames.find((f) => f.id === id);
+  await op('mouse', { ...center(frame.rect), action: 'move' });
+  await waitFor(`Window ${id} chrome`, async () => (await state()).near.includes(id), 3000);
+  await sleep(250);
+  return (await state()).frames.find((f) => f.id === id).layout;
+}
+async function clickAt(point) {
+  await op('mouse', { ...point, action: 'move' });
+  await sleep(120);
+  await op('mouse', { ...point, action: 'click' });
+}
 
 function start(cmd, argv, env) {
   const child = spawn(cmd, argv, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -228,6 +250,34 @@ test('capture-all', async () => {
   for (const id of [1, 2, 3, 4, 5]) await op('qc_dismiss', { id });
 });
 
+test('chrome', async () => {
+  // Real pointer and keyboard input against the native frame chrome of Window 5.
+  await mock.reset();
+  const fg = (await state()).foreground;
+  const layout = await chromeOf(5);
+  const hotkey = (await state()).hotkeys.find((h) => h.action.kind === 'capture_window' && h.action.slot === 5) ?? (await state()).hotkeys.find((h) => JSON.stringify(h.action).includes('5') && /capture/i.test(JSON.stringify(h.action)));
+  check('frames: the action pill shows the hotkey of its Window', Boolean(hotkey) && layout.hint.join('+').replace(/\s/g, '') === hotkey.combo.replace(/\s/g, ''), `${layout.hint.join('+')} vs ${hotkey?.combo}`);
+  await clickAt(center(layout.camera));
+  await waitFor('the capture', async () => (await mock.requests()).length === 1, 5000).then(() => check('frames: clicking the camera button captures that Window', true), () => check('frames: clicking the camera button captures that Window', false));
+  check('frames: clicking chrome does not take the foreground', (await state()).foreground === fg);
+  await op('qc_dismiss', { id: 5 });
+  await idle();
+  await op('mouse', { x: 40, y: 900, action: 'move' });
+  if (hotkey?.state === 'registered') {
+    await mock.reset();
+    let fired = false;
+    for (let attempt = 0; attempt < 3 && !fired; attempt++) {
+      await press(hotkey.combo);
+      fired = await waitFor('the hotkey capture', async () => (await mock.requests()).length >= 1, 2500).then(() => true, () => false);
+    }
+    check(`hotkeys: pressing ${hotkey.combo} captures Window 5 from another app`, fired);
+    await op('qc_dismiss', { id: 5 });
+    await idle();
+  } else {
+    check('hotkeys: Window 5 capture hotkey is registered', false, `${hotkey?.combo} is ${hotkey?.state}`);
+  }
+});
+
 test('follow-up', async () => {
   await mock.reset();
   const s = await state();
@@ -253,9 +303,14 @@ test('alert-badge', async () => {
   await idle();
   const s = await state();
   check('delivery: alert badge mode lights the badge instead of opening the panel', s.windows[3].unread === true && !shown(s, 'chat-4'));
-  await op('open_panel', { id: 4 });
-  const after = await state();
-  check('delivery: opening the panel clears the badge', after.windows[3].unread === false && shown(after, 'chat-4'));
+  const badge = (await state()).frames.find((f) => f.id === 4).layout.alert;
+  await clickAt(center(badge));
+  const after = await waitFor('the panel', async () => {
+    const s = await state();
+    return shown(s, 'chat-4') ? s : null;
+  }, 4000).catch(() => state());
+  check('delivery: clicking the alert badge opens the panel and clears the badge', after.windows[3].unread === false && shown(after, 'chat-4'));
+  await op('mouse', { x: 40, y: 900, action: 'move' });
   await op('settings', { patch: { delivery: 'auto_popup' } });
 });
 
@@ -318,6 +373,11 @@ test('close', async () => {
   await op('hotkey', { action: { kind: 'close_window' } });
   check('close: the global close hotkey closes the most recently active Window', (await state()).windows.length === 3);
   check('hotkeys: bare Esc is never registered', !(await state()).hotkeys.some((h) => /^esc(ape)?$/i.test(h.combo)));
+  const victim = (await state()).windows[0].id;
+  const layout = await chromeOf(victim);
+  await clickAt(center(layout.close));
+  await waitFor('the Window to close', async () => !(await state()).windows.some((w) => w.id === victim), 4000).then(() => check('close: clicking the X on the frame closes that Window', true), () => check('close: clicking the X on the frame closes that Window', false));
+  await op('mouse', { x: 40, y: 900, action: 'move' });
 });
 
 test('fullscreen', async () => {
