@@ -230,6 +230,12 @@ pub fn create_window(core: &CoreRef, rect: PhysRect, kind: WindowKind) -> IpcRes
         }
     }
     prewarm(core, provider);
+    // Open the duplication sessions now so the first capture is inside the latency budget. They
+    // are released again when the last Window closes.
+    let engine = core.capture.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.warm_up();
+    });
     core.emit_windows();
     tracing::info!(id, ?rect, ?kind, "window created");
     Ok(id)
