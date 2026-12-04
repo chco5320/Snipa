@@ -14,7 +14,7 @@ with a markup editor, local OCR, redaction and pinning, and no AI in the path un
 
 **AI Windows.** Press `Ctrl+Alt+N` (or `+` on the bar) and drag a rectangle. It becomes a
 *Window*: a thin pastel frame whose interior is fully click-through, so the app underneath keeps
-working. Each Window has its own conversation thread, model, protocol and colour. Move the pointer
+working. Each Window has its own conversation thread, model, protocol and color. Move the pointer
 near a Window and its chrome appears: white corner handles to resize, a draggable border, an `X`,
 and a pill with a camera button, a record button and the Window's hotkey.
 
