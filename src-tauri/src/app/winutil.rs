@@ -5,14 +5,18 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteExW, ShellExecuteW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible, SetForegroundWindow,
+    GetAncestor, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint, GA_ROOT,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
     WDA_EXCLUDEFROMCAPTURE, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_MOVING, WM_NCDESTROY,
@@ -267,6 +271,51 @@ pub fn owned_by_this_process(hwnd: isize) -> bool {
         GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid));
     }
     pid != 0 && pid == std::process::id()
+}
+
+/// The window a click at this screen point would land on (integer handle of its root).
+pub fn window_at(x: i32, y: i32) -> isize {
+    unsafe {
+        let hit = WindowFromPoint(POINT { x, y });
+        let root = GetAncestor(hit, GA_ROOT);
+        (if root.0.is_null() { hit } else { root }).0 as isize
+    }
+}
+
+/// Synthesize real mouse input at a screen point (end-to-end suite only).
+pub fn send_mouse(x: i32, y: i32, action: &str) -> anyhow::Result<()> {
+    let flags: &[MOUSE_EVENT_FLAGS] = match action {
+        "move" => &[MOUSEEVENTF_MOVE],
+        "down" => &[MOUSEEVENTF_LEFTDOWN],
+        "up" => &[MOUSEEVENTF_LEFTUP],
+        "click" => &[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP],
+        "right_click" => &[MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP],
+        other => anyhow::bail!("unknown mouse action `{other}`"),
+    };
+    unsafe {
+        let _ = SetCursorPos(x, y);
+        for flag in flags {
+            let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: *flag, ..Default::default() } } };
+            SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+    }
+    Ok(())
+}
+
+/// Synthesize a key press with modifiers held (virtual-key codes; end-to-end suite only).
+pub fn send_key(vk: u16, modifiers: Vec<u16>) {
+    let key = |vk: u16, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    };
+    let mut inputs: Vec<INPUT> = modifiers.iter().map(|m| key(*m, false)).collect();
+    inputs.push(key(vk, false));
+    inputs.push(key(vk, true));
+    inputs.extend(modifiers.iter().rev().map(|m| key(*m, true)));
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
 }
 
 pub fn ex_style(hwnd: HWND) -> u32 {

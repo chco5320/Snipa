@@ -72,6 +72,7 @@ async fn state(State(core): State<CoreRef>) -> Json<Value> {
         let windows = core.windows.lock();
         windows.values().filter_map(|w| w.qc.as_ref().map(|q| json!({ "windowId": w.id, "engaged": q.engaged, "elapsedMs": q.started.elapsed().as_millis() as u64 }))).collect()
     };
+    let near: Vec<u8> = core.windows.lock().values().filter(|w| w.near).map(|w| w.id).collect();
     let panels: Vec<PanelState> = core.ui.lock().panels.values().cloned().collect();
     let foreground = winutil::foreground();
     let dialog = core.dialog.lock().as_ref().map(|d| d.request.clone());
@@ -85,6 +86,7 @@ async fn state(State(core): State<CoreRef>) -> Json<Value> {
         "frames": frames,
         "webviews": webview_list,
         "quickContext": quick_context,
+        "near": near,
         "panels": panels,
         "dialog": dialog,
         "toast": toast,
@@ -234,6 +236,54 @@ async fn dispatch(core: &CoreRef, body: &Value) -> IpcResult<Value> {
             let core = core.clone();
             tauri::async_runtime::spawn(async move { lifecycle::quit(&core).await });
             Ok(Value::Null)
+        }
+        // Real input and raw captures, so the suite can prove click-through, proximity chrome
+        // and capture exclusion on the live desktop.
+        "mouse" => {
+            let (x, y): (i32, i32) = (arg(body, "x")?, arg(body, "y")?);
+            let action: String = arg::<Option<String>>(body, "action")?.unwrap_or_else(|| "move".into());
+            winutil::send_mouse(x, y, &action).map_err(|e| IpcError::new("invalid", e.to_string()))?;
+            Ok(Value::Null)
+        }
+        "key" => {
+            winutil::send_key(arg(body, "vk")?, arg::<Option<Vec<u16>>>(body, "modifiers")?.unwrap_or_default());
+            Ok(Value::Null)
+        }
+        "window_at" => {
+            let hwnd = winutil::window_at(arg(body, "x")?, arg(body, "y")?);
+            Ok(json!({ "hwnd": hwnd, "isSnipa": winutil::owned_by_this_process(hwnd), "foreground": winutil::foreground() }))
+        }
+        "screenshot" => {
+            use crate::win32::capture::CaptureBackend;
+            let rect = PhysRect::new(arg(body, "x")?, arg(body, "y")?, arg(body, "w")?, arg(body, "h")?);
+            let backend = match arg::<Option<String>>(body, "backend")?.as_deref() {
+                Some("gdi") => Some(CaptureBackend::Gdi),
+                Some("dxgi") => Some(CaptureBackend::Dxgi),
+                _ => None,
+            };
+            let path: String = arg(body, "path")?;
+            let engine = core.capture.clone();
+            let used = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<String> {
+                let (frame, used) = match backend {
+                    Some(backend) => (engine.capture_rect_with(rect, backend)?, backend),
+                    None => engine.capture_rect(rect)?,
+                };
+                crate::imaging::save(&frame, std::path::Path::new(&path))?;
+                Ok(format!("{used:?}"))
+            })
+            .await
+            .map_err(IpcError::internal)??;
+            done(used)
+        }
+        // Mean absolute pixel difference of two saved images (0 = identical, 255 = unrelated).
+        "diff" => {
+            let (a, b): (String, String) = (arg(body, "a")?, arg(body, "b")?);
+            let score = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<f32> {
+                Ok(crate::imaging::load(std::path::Path::new(&a))?.diff_score(&crate::imaging::load(std::path::Path::new(&b))?))
+            })
+            .await
+            .map_err(IpcError::internal)??;
+            done(score)
         }
         other => Err(IpcError::new("invalid", format!("unknown op `{other}`"))),
     }
