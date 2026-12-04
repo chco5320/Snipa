@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test -c tests/e2e/ws5 && playwright test -c tests/e2e/ws6",
     "test:app": "node tests/e2e/run.mjs",
+    "pretauri": "node scripts/ensure-rust.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

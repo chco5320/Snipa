@@ -141,6 +141,7 @@ Requirements: Windows 10 1903 or newer (Windows 11 recommended), [Node.js](https
 ### With the MSVC toolchain (the usual setup)
 
 Install the "Desktop development with C++" workload of Visual Studio Build Tools, then:
+(`npm run tauri build` checks for Rust first and installs rustup via winget if it is missing.)
 
 ```powershell
 git clone https://github.com/chco5320/Snipa.git
