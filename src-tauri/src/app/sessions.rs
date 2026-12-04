@@ -447,6 +447,7 @@ pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
     let path = Paths::unique_file(&core.paths.captures(), &format!("w{id}"), "png");
     let media = media_ref(&path, &image, None);
     let bytes = Arc::new(image.bytes);
+    let size = bytes.len();
     core.cache_media(media.path.clone(), bytes.clone());
     // The request is served from the cache; the disk write happens beside it.
     tauri::async_runtime::spawn_blocking(move || {
@@ -466,6 +467,7 @@ pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
         metrics.captures += 1;
         metrics.last_backend = Some(format!("{backend:?}"));
     }
+    tracing::info!(id, encode_ms, ?backend, bytes = size, "captured");
     start_generation(
         core,
         GenRequest {
@@ -502,10 +504,7 @@ pub async fn capture_all(core: &CoreRef) -> IpcResult<u32> {
 
 fn qc_window_focus(core: &CoreRef, id: u8) {
     if let Some(window) = core.app.get_webview_window(&webviews::qc_label(id)) {
-        if let Some(hwnd) = webviews::hwnd_of(&window) {
-            winutil::set_noactivate(hwnd, false, false);
-        }
-        let _ = window.set_focus();
+        webviews::give_keyboard(&window);
     }
 }
 
@@ -746,6 +745,13 @@ async fn generate(core: &CoreRef, request: &GenRequest, cancel: &CancellationTok
         Ok(Err(e)) => return fail(format!("{e:#}")),
         Err(e) => return fail(e.message),
     };
+    if let Some(trigger) = request.trigger {
+        // The request is built and encoded; from here it is in the HTTP client's hands. (The
+        // provider call below returns only once the server has answered with its headers.)
+        let ms = trigger.elapsed().as_secs_f64() * 1000.0;
+        core.metrics.lock().capture_dispatch_ms = Some(ms);
+        tracing::info!(dispatch_ms = ms, provider = request.provider.as_str(), "capture dispatched");
+    }
     let mut stream = tokio::select! {
         _ = cancel.cancelled() => return (String::new(), TurnStatus::Cancelled, None),
         opened = provider.stream(inference_request, cancel.clone()) => match opened {
@@ -754,11 +760,6 @@ async fn generate(core: &CoreRef, request: &GenRequest, cancel: &CancellationTok
             Err(e) => return fail(friendly(&e, request.provider)),
         },
     };
-    if let Some(trigger) = request.trigger {
-        let ms = trigger.elapsed().as_secs_f64() * 1000.0;
-        core.metrics.lock().capture_dispatch_ms = Some(ms);
-        tracing::info!(dispatch_ms = ms, provider = request.provider.as_str(), "capture dispatched");
-    }
 
     let mut text = String::new();
     let mut saved = Instant::now();
@@ -1159,6 +1160,11 @@ pub fn close_panel(core: &CoreRef, label: &str) {
 }
 
 pub fn mark_read(core: &CoreRef, id: u8) {
+    // A hidden panel's webview keeps running and still believes it is on screen, so the badge
+    // clears only when the panel really is visible.
+    if !panel_visible(core, id) {
+        return;
+    }
     let changed = core.windows.lock().get_mut(&id).is_some_and(|w| std::mem::replace(&mut w.unread, false));
     if changed {
         sync_window(core, id);

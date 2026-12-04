@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tauri::{Manager, WebviewWindow, WindowEvent};
+use windows::Win32::Foundation::HWND;
 
 use super::state::CoreRef;
 use super::{classic, mcp_host, sessions, webviews, winutil};
@@ -174,7 +175,7 @@ pub fn minimize(core: &CoreRef) {
         } else if keep_alive {
             if window.is_visible().unwrap_or(false) {
                 hidden.push(label);
-                let _ = window.hide();
+                webviews::hide(&window);
             }
         } else {
             // Nothing is open: drop every webview so only the small native process stays in the
@@ -248,12 +249,6 @@ pub async fn quit(core: &CoreRef) {
 
 // ── Webview window events ───────────────────────────────────────────────────────────────────
 
-fn rearm_noactivate(window: &tauri::Window) {
-    if let Ok(hwnd) = window.hwnd() {
-        winutil::set_noactivate(hwnd, true, false);
-    }
-}
-
 fn webview_of(core: &CoreRef, label: &str) -> Option<WebviewWindow> {
     core.app.get_webview_window(label)
 }
@@ -305,15 +300,27 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             }
         }
         WindowEvent::Focused(false) => {
-            if let Some(id) = qc_id {
-                // Clicking away from an engaged box cancels it; focus stays where the user put it.
-                if sessions::qc_engaged(&core, id) {
-                    sessions::qc_close_with(&core, id, false);
-                }
-                rearm_noactivate(window);
-            } else if is_chat || label == webviews::TOAST || label.starts_with("pin-") {
-                rearm_noactivate(window);
+            let noactivate_kind = qc_id.is_some() || is_chat || label == webviews::TOAST || label.starts_with("pin-");
+            if !noactivate_kind {
+                return;
             }
+            let Ok(hwnd) = window.hwnd() else { return };
+            let hwnd = hwnd.0 as isize;
+            // Focus moving from the frame into the page (or back) reports a blur for an instant.
+            // Wait, then act only if the keyboard really went to another window.
+            spawn(async move {
+                tokio::time::sleep(Duration::from_millis(140)).await;
+                if winutil::foreground() == hwnd {
+                    return;
+                }
+                if let Some(id) = qc_id {
+                    // Clicking away from an engaged box cancels it; focus stays where the user put it.
+                    if sessions::qc_engaged(&core, id) {
+                        sessions::qc_close_with(&core, id, false);
+                    }
+                }
+                winutil::set_noactivate(HWND(hwnd as *mut _), true, false);
+            });
         }
         WindowEvent::Destroyed if is_chat => {
             sessions::panel_closed(&core, &label);

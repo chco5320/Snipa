@@ -10,12 +10,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, SetProcessWorkingSetSize};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteExW, ShellExecuteW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    BringWindowToTop, GetAncestor, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint, GA_ROOT,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
@@ -94,15 +94,32 @@ pub fn foreground() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }
 
-/// Give `hwnd` the foreground. Works when this process received the last input event (a click
-/// on one of our windows, or one of our global hotkeys), which is exactly when we call it.
+/// Give `hwnd` the foreground.
+///
+/// A plain `SetForegroundWindow` is refused unless this process received the last input event,
+/// and a click inside a WebView lands in the WebView2 process, not ours. Joining the input queue
+/// of the thread that currently owns the foreground lifts that restriction for the call. When
+/// the foreground belongs to an elevated app the join is refused and the plain call is all
+/// that is left.
 pub fn set_foreground(hwnd: isize) -> bool {
     unsafe {
         let hwnd = HWND(hwnd as *mut _);
         if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() {
             return false;
         }
-        SetForegroundWindow(hwnd).as_bool()
+        let foreground = GetForegroundWindow();
+        if foreground == hwnd {
+            return true;
+        }
+        let me = GetCurrentThreadId();
+        let owner = if foreground.0.is_null() { 0 } else { GetWindowThreadProcessId(foreground, None) };
+        let joined = owner != 0 && owner != me && AttachThreadInput(me, owner, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let ok = SetForegroundWindow(hwnd).as_bool();
+        if joined {
+            let _ = AttachThreadInput(me, owner, false);
+        }
+        ok || GetForegroundWindow() == hwnd
     }
 }
 

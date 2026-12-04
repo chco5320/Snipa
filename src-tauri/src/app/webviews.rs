@@ -64,6 +64,20 @@ document.addEventListener('pointerdown', function (e) {
 }, true);
 "#;
 
+/// Let a no-activate window take the keyboard: the user clicked into its text input, or pressed
+/// the hotkey that asks for it. Runs on the UI thread, which owns the window.
+pub fn give_keyboard(window: &WebviewWindow) {
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if let Some(hwnd) = hwnd_of(&target) {
+            winutil::set_noactivate(hwnd, false, false);
+            winutil::set_foreground(hwnd.0 as isize);
+        }
+        // Moves the focus from the frame into the page.
+        let _ = target.set_focus();
+    });
+}
+
 pub struct Spec<'a> {
     pub label: &'a str,
     /// Query string after `index.html?`.
@@ -132,9 +146,18 @@ pub fn show(window: &WebviewWindow, activate: bool) {
     }
 }
 
+/// Hide a window. Ours are shown natively (so they never activate), which the windowing
+/// library does not know about: its own `hide` would be a no-op, so the native call does the work.
+pub fn hide(window: &WebviewWindow) {
+    if let Some(hwnd) = hwnd_of(window) {
+        winutil::hide(hwnd);
+    }
+    let _ = window.hide();
+}
+
 pub fn hide_label(core: &Core, label: &str) {
     if let Some(w) = core.app.get_webview_window(label) {
-        let _ = w.hide();
+        hide(&w);
     }
 }
 

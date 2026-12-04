@@ -354,10 +354,7 @@ pub async fn open_url(url: String) -> IpcResult<()> {
 /// A text input in a no-activate window was clicked: let that window take the keyboard.
 #[tauri::command]
 pub async fn take_focus(window: WebviewWindow) -> IpcResult<()> {
-    if let Some(hwnd) = webviews::hwnd_of(&window) {
-        winutil::set_noactivate(hwnd, false, false);
-    }
-    let _ = window.set_focus();
+    webviews::give_keyboard(&window);
     Ok(())
 }
 

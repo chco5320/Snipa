@@ -727,7 +727,7 @@ impl CaptureEngine {
             Ok(frame) => Ok((frame, CaptureBackend::Dxgi)),
             Err(CaptureError::EmptyRect) => Err(CaptureError::EmptyRect),
             Err(error) => {
-                tracing::debug!(%error, "DXGI capture failed, using GDI");
+                tracing::info!(%error, "DXGI capture failed, using GDI");
                 capture_gdi(rect, &monitors).map(|frame| (frame, CaptureBackend::Gdi))
             }
         }
@@ -760,7 +760,13 @@ impl CaptureEngine {
         let Ok(outputs) = self.inner.dxgi.lock().current_outputs() else { return 0 };
         outputs
             .iter()
-            .filter(|slot| slot.state.lock().get_or_create(&slot.adapter, &slot.output).is_ok())
+            .filter(|slot| match slot.state.lock().get_or_create(&slot.adapter, &slot.output) {
+                Ok(_) => true,
+                Err(failure) => {
+                    tracing::info!(error = %failure.into_message(), "desktop duplication warm-up failed");
+                    false
+                }
+            })
             .count()
     }
 

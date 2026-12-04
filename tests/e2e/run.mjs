@@ -103,7 +103,7 @@ const test = (name, fn) => tests.push({ name, fn });
 // ── The checks ────────────────────────────────────────────────────────────────────────────
 
 let monitor; // physical rect of the primary monitor, from a Full-Screen Window later; start with a guess
-const region = (i) => ({ x: 140 + i * 230, y: 170 + (i % 2) * 40, w: 200, h: 150 });
+const region = (i) => ({ x: 140 + i * 230, y: 170 + (i % 2) * 40, w: 180, h: 150 });
 
 test('island', async () => {
   const s = await waitFor('the island', async () => {
@@ -168,6 +168,7 @@ test('windows', async () => {
 test('capture', async () => {
   await mock.reset();
   const fgBefore = (await state()).foreground;
+  const triggered = Date.now();
   await op('capture', { id: 1 });
   const during = await state();
   check('capture: spinner state is on while the request is in flight', during.windows[0].status === 'generating' || during.generations === 0);
@@ -181,6 +182,8 @@ test('capture', async () => {
   const m = s.metrics;
   check('performance: capture to encoded under 100 ms', m.captureEncodeMs < 100, `${m.captureEncodeMs?.toFixed(1)} ms via ${m.lastBackend}`);
   check('performance: capture to dispatched under 100 ms', m.captureDispatchMs < 100, `${m.captureDispatchMs?.toFixed(1)} ms`);
+  const arrived = (await mock.requests())[0]?.at - triggered;
+  check('performance: the request reaches the server under 100 ms after the trigger', arrived < 100, `${arrived} ms, measured outside the app and including the test command round trip`);
   check('performance: capture to first token under 3 s', m.firstTokenMs < 3000, `${m.firstTokenMs?.toFixed(0)} ms (mock provider)`);
   const [request] = await mock.requests();
   check('capture: one request with one image at native resolution', request?.media.length === 1 && request.media[0].width === r.w && request.media[0].height === r.h, JSON.stringify(request?.media[0]));
@@ -201,11 +204,30 @@ test('plan-b', async () => {
   await mock.config({ ttftMs: 2500 });
   await op('capture', { id: 2 });
   await sleep(400);
-  await op('qc_engage', { id: 2 });
-  const engaged = await state();
-  check('quick-context: engaging stops the countdown and focuses the box', engaged.quickContext.find((q) => q.windowId === 2)?.engaged === true && webview(engaged, 'qc-2').focused);
+  // Click the real box, then type into it with the real keyboard.
+  await clickAt(center(webview(await state(), 'qc-2').native.rect));
+  const engaged = await waitFor('the box to take the keyboard', async () => {
+    const s = await state();
+    return s.quickContext.find((q) => q.windowId === 2)?.engaged && webview(s, 'qc-2').focused && s.foregroundIsSnipa ? s : null;
+  }, 3000).catch(() => null);
+  check('quick-context: clicking the box stops the countdown and gives it the keyboard', Boolean(engaged));
   await mock.config({ ttftMs: 120 });
-  await op('qc_submit', { id: 2, text: 'what does the second line say?' });
+  if (engaged) {
+    // Only type when the box really has the keyboard, so nothing lands in another app.
+    await sleep(200);
+    for (const ch of 'second line') {
+      await op('key', { vk: ch === ' ' ? VK.space : ch.toUpperCase().charCodeAt(0) });
+      await sleep(15);
+    }
+    await sleep(150);
+    await op('key', { vk: 0x0d });
+    const sent = await waitFor('the typed context to be sent', async () => (await mock.requests()).length === 2, 4000).then(() => true, () => false);
+    check('quick-context: typing and pressing Enter sends the context', sent);
+    if (!sent) await op('qc_submit', { id: 2, text: 'second line' });
+  } else {
+    await op('qc_engage', { id: 2 });
+    await op('qc_submit', { id: 2, text: 'what does the second line say?' });
+  }
   await idle();
   const requests = await mock.requests();
   check('plan B: the first request was aborted', requests.length === 2 && requests[0].aborted && !requests[0].completed, `sent ${requests[0]?.sentChunks} chunks`);
@@ -251,16 +273,17 @@ test('capture-all', async () => {
 });
 
 test('chrome', async () => {
-  // Real pointer and keyboard input against the native frame chrome of Window 5.
+  // Real pointer and keyboard input against the native frame chrome of Window 1.
   await mock.reset();
   const fg = (await state()).foreground;
-  const layout = await chromeOf(5);
-  const hotkey = (await state()).hotkeys.find((h) => h.action.kind === 'capture_window' && h.action.slot === 5) ?? (await state()).hotkeys.find((h) => JSON.stringify(h.action).includes('5') && /capture/i.test(JSON.stringify(h.action)));
+  const layout = await chromeOf(1);
+  const hotkey = (await state()).hotkeys.find((h) => h.action.kind === 'capture_window' && h.action.slot === 1) ?? (await state()).hotkeys.find((h) => JSON.stringify(h.action).includes('1') && /capture/i.test(JSON.stringify(h.action)));
   check('frames: the action pill shows the hotkey of its Window', Boolean(hotkey) && layout.hint.join('+').replace(/\s/g, '') === hotkey.combo.replace(/\s/g, ''), `${layout.hint.join('+')} vs ${hotkey?.combo}`);
+  const target = await op('window_at', center(layout.camera));
   await clickAt(center(layout.camera));
-  await waitFor('the capture', async () => (await mock.requests()).length === 1, 5000).then(() => check('frames: clicking the camera button captures that Window', true), () => check('frames: clicking the camera button captures that Window', false));
+  await waitFor('the capture', async () => (await mock.requests()).length === 1, 5000).then(() => check('frames: clicking the camera button captures that Window', true), () => check('frames: clicking the camera button captures that Window', false, `camera at ${JSON.stringify(layout.camera)}, window under it is Snipa: ${target.isSnipa}`));
   check('frames: clicking chrome does not take the foreground', (await state()).foreground === fg);
-  await op('qc_dismiss', { id: 5 });
+  await op('qc_dismiss', { id: 1 });
   await idle();
   await op('mouse', { x: 40, y: 900, action: 'move' });
   if (hotkey?.state === 'registered') {
@@ -270,11 +293,11 @@ test('chrome', async () => {
       await press(hotkey.combo);
       fired = await waitFor('the hotkey capture', async () => (await mock.requests()).length >= 1, 2500).then(() => true, () => false);
     }
-    check(`hotkeys: pressing ${hotkey.combo} captures Window 5 from another app`, fired);
-    await op('qc_dismiss', { id: 5 });
+    check(`hotkeys: pressing ${hotkey.combo} captures Window 1 from another app`, fired);
+    await op('qc_dismiss', { id: 1 });
     await idle();
   } else {
-    check('hotkeys: Window 5 capture hotkey is registered', false, `${hotkey?.combo} is ${hotkey?.state}`);
+    check('hotkeys: Window 1 capture hotkey is registered', false, `${hotkey?.combo} is ${hotkey?.state}`);
   }
 });
 
@@ -444,7 +467,7 @@ test('classic', async () => {
   const b = { x: 620, y: 520 };
   await op('mouse', { ...a, action: 'move' });
   await op('mouse', { ...a, action: 'down' });
-  for (let i = 1; i <= 8; i++) await op('mouse', { x: a.x + ((b.x - a.x) * i) / 8, y: a.y + ((b.y - a.y) * i) / 8, action: 'move' });
+  for (let i = 1; i <= 8; i++) await op('mouse', { x: Math.round(a.x + ((b.x - a.x) * i) / 8), y: Math.round(a.y + ((b.y - a.y) * i) / 8), action: 'move' });
   await op('mouse', { ...b, action: 'up' });
   const rect = await waitFor('the rectangle snip', async () => {
     const latest = await op('last_snip');
@@ -467,7 +490,7 @@ test('new-window-drag', async () => {
   const b = { x: 980, y: 760 };
   await op('mouse', { ...a, action: 'move' });
   await op('mouse', { ...a, action: 'down' });
-  for (let i = 1; i <= 8; i++) await op('mouse', { x: a.x + ((b.x - a.x) * i) / 8, y: a.y + ((b.y - a.y) * i) / 8, action: 'move' });
+  for (let i = 1; i <= 8; i++) await op('mouse', { x: Math.round(a.x + ((b.x - a.x) * i) / 8), y: Math.round(a.y + ((b.y - a.y) * i) / 8), action: 'move' });
   await op('mouse', { ...b, action: 'up' });
   const s = await waitFor('the new Window', async () => {
     const s = await state();
@@ -489,7 +512,7 @@ test('new-window-drag', async () => {
   }, 4000).catch(() => null))?.rect;
   check('windows: dragging a corner handle resizes', resized && Math.abs(resized.w - (r.w + 60)) <= 4 && Math.abs(resized.h - (r.h + 30)) <= 4, JSON.stringify(resized));
   const cur = resized ?? r;
-  const top = { x: cur.x + cur.w / 2, y: cur.y };
+  const top = { x: Math.round(cur.x + cur.w / 4), y: cur.y }; // clear of the corner and mid-edge grips
   await op('mouse', { ...top, action: 'move' });
   await op('mouse', { ...top, action: 'down' });
   for (let i = 1; i <= 6; i++) await op('mouse', { x: top.x - i * 10, y: top.y - i * 10, action: 'move' });
