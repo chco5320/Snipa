@@ -13,7 +13,7 @@ pub struct DesktopLock(HANDLE);
 
 pub fn desktop_lock() -> DesktopLock {
     unsafe {
-        let handle = CreateMutexW(None, false, w!("Local\SnipaDesktopTestLock")).expect("create desktop test mutex");
+        let handle = CreateMutexW(None, false, w!("Local\\SnipaDesktopTestLock")).expect("create desktop test mutex");
         // WAIT_ABANDONED also grants ownership; either way we hold it now.
         WaitForSingleObject(handle, INFINITE);
         DesktopLock(handle)
