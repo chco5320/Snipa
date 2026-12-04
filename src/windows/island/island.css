@@ -1,0 +1,88 @@
+/*
+ * Island bar. The geometry variables (--cell, --gap, --pad, --slack) are set inline from
+ * island/metrics.ts, the same numbers the backend clamps the window with.
+ */
+.island-bar {
+  position: relative;
+  width: 100%; height: 100%;
+  display: flex; flex-direction: column;
+  padding: var(--pad);
+  /* The island fills its window, so the hairline sits inside the edge. */
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+
+.island-grid {
+  flex: 1 1 auto; min-height: 0;
+  /* Widened by the slack so a fraction of a pixel lost to DPI rounding never drops a column. */
+  margin-inline: calc(var(--slack) / -2);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, var(--cell));
+  grid-auto-rows: var(--cell);
+  gap: var(--gap);
+  justify-content: center; align-content: center;
+}
+.island-cell { width: var(--cell); height: var(--cell); display: grid; place-items: center; }
+
+.island-grip {
+  width: var(--cell); height: var(--cell);
+  display: grid; place-items: center;
+  color: var(--text-faint);
+  cursor: grab;
+}
+.island-grip:active { cursor: grabbing; }
+
+/* A blocked control keeps its focus stop and tooltip so the reason can be read. */
+.island-bar .icon-btn[aria-disabled='true'] { opacity: 0.4; cursor: default; }
+.island-bar .icon-btn[aria-disabled='true']:active { transform: none; }
+@media (hover: hover) and (pointer: fine) {
+  .island-bar .icon-btn[aria-disabled='true']:hover { background: none; color: var(--text-muted); }
+}
+
+.island-caret[aria-expanded='true'] { background: var(--tone-1); color: var(--text); }
+.island-caret[aria-expanded='true'] svg { transform: rotate(180deg); }
+
+/* Live status: up to five dots, two to a row. */
+.island-status {
+  width: var(--cell); height: var(--cell);
+  display: flex; flex-wrap: wrap; align-content: center; justify-content: center;
+  gap: 3px; padding-inline: 8.5px;
+}
+.island-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot); }
+.island-dot[data-status='generating'] { animation: island-pulse 0.9s var(--ease-in-out) infinite alternate; }
+.island-dot[data-status='recording'] { background: var(--warn); }
+@keyframes island-pulse { from { opacity: 1; transform: scale(1); } to { opacity: 0.35; transform: scale(0.8); } }
+
+/* Classic snip options: one line per group below the grid. */
+.island-options { flex: none; display: flex; flex-direction: column; }
+.island-option {
+  margin-top: var(--gap);
+  display: flex; align-items: center; justify-content: center; gap: var(--space-2);
+}
+.island-option__label { flex: none; width: 40px; }
+/* With words there is a label per line: both lines start at the same left edge. */
+.island-options[data-layout='words'] .island-option { justify-content: flex-start; padding-left: 10px; }
+.island-segmented button { width: 30px; padding: 0; display: grid; place-items: center; }
+.island-options[data-layout='upright'] .island-segmented { flex-direction: column; }
+
+/* The collapsed orb: a 48 px circle carrying the Snipa mark. */
+.island-orb {
+  position: fixed; inset: 0; margin: auto;
+  width: 48px; height: 48px;
+  display: grid; place-items: center;
+  border-radius: var(--radius-pill);
+  box-shadow: inset 0 0 0 1px var(--line);
+  cursor: grab;
+  transition: transform var(--duration-press) var(--ease-out);
+}
+.island-orb:active { cursor: grabbing; transform: scale(0.96); }
+.island-orb:focus-visible { outline-offset: -2px; }
+
+.snipa-mark__frame {
+  fill: color-mix(in oklab, var(--accent) 18%, white);
+  stroke: var(--accent); stroke-width: 2.5;
+}
+.snipa-mark__handle {
+  fill: color-mix(in oklab, var(--accent) 6%, white);
+  stroke: var(--bg); stroke-width: 1;
+}
