@@ -34,9 +34,13 @@ fillOpacity: number,
  */
 borderOpacity: number, hotkeys: HotkeyMap, quickContext: QuickContextSettings, delivery: DeliveryMode, 
 /**
- * Island toggle (PRD §5.3): interior clicks capture instead of passing through. Off by default.
+ * Island toggle: interior clicks capture instead of passing through. Off by default.
  */
-clickToCapture: boolean, providers: ProvidersSettings, vision: VisionSettings, recording: RecordingSettings, classic: ClassicSettings, chat: ChatSettings, 
+clickToCapture: boolean, 
+/**
+ * Cooldown in seconds between click-to-capture triggers on the same Window (0..=30, default 5).
+ */
+clickToCaptureCooldownS: number, providers: ProvidersSettings, vision: VisionSettings, recording: RecordingSettings, classic: ClassicSettings, chat: ChatSettings, 
 /**
  * Protocol file stem, e.g. `fast-answer`.
  */

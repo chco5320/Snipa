@@ -224,6 +224,7 @@ pub fn create_window(core: &CoreRef, rect: PhysRect, kind: WindowKind) -> IpcRes
         provider,
         model,
         send_to: preset.send_to.unwrap_or(settings.send_to),
+        save_dir: preset.save_dir.clone().filter(|s| !s.trim().is_empty()),
         unread: false,
         panel_open: false,
         near: false,
@@ -231,6 +232,7 @@ pub fn create_window(core: &CoreRef, rect: PhysRect, kind: WindowKind) -> IpcRes
         qc: None,
         queued_context: None,
         last_active: Instant::now(),
+        last_click_capture: None,
     };
     let spec = frame_spec(&settings, &window, capture_hotkey_live(core, id));
     core.windows.lock().insert(id, window);
@@ -250,6 +252,9 @@ pub fn create_window(core: &CoreRef, rect: PhysRect, kind: WindowKind) -> IpcRes
         engine.warm_up();
     });
     core.emit_windows();
+    if settings.chat.open_on_window_create {
+        let _ = open_panel(core, id);
+    }
     tracing::info!(id, ?rect, ?kind, "window created");
     Ok(id)
 }
@@ -278,6 +283,30 @@ fn delete_thread_if_empty(core: &CoreRef, thread_id: i64) {
             }
         }
     }
+}
+
+/// Ask for confirmation before closing a Window if its chat panel is currently open;
+/// otherwise close immediately as usual.
+pub async fn request_close_window(core: &CoreRef, id: u8) -> IpcResult<bool> {
+    if !core.windows.lock().contains_key(&id) {
+        return Err(IpcError::not_found(format!("Window {id}")));
+    }
+    if panel_visible(core, id) {
+        let confirmed = ask(
+            core,
+            DialogKind::CloseWindowConfirm,
+            &format!("Close Window {id}?"),
+            "This Window's chat panel is open. Closing the Window will dismiss its chat (your conversation remains in History).",
+            "Close Window",
+            "Keep open",
+        )
+        .await;
+        if !confirmed {
+            return Ok(false);
+        }
+    }
+    close_window(core, id)?;
+    Ok(true)
 }
 
 /// Close a Window: abort its requests, tear down its frame and panels, keep its history.
@@ -343,6 +372,10 @@ pub fn patch_window(core: &CoreRef, id: u8, patch: WindowPatch) -> IpcResult<AiW
         if let Some(send_to) = patch.send_to {
             w.send_to = send_to;
         }
+        if let Some(save_dir) = patch.save_dir {
+            let trimmed = save_dir.trim();
+            w.save_dir = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+        }
         w.last_active = Instant::now();
         (core.window_info(w), frame_spec(&settings, w, true), (w.thread_id, w.provider, w.model.clone(), w.protocol.clone()))
     };
@@ -402,6 +435,7 @@ struct WindowSnapshot {
     provider: ProviderId,
     model: String,
     protocol: String,
+    save_dir: Option<String>,
 }
 
 fn snapshot(core: &CoreRef, id: u8) -> IpcResult<WindowSnapshot> {
@@ -411,7 +445,14 @@ fn snapshot(core: &CoreRef, id: u8) -> IpcResult<WindowSnapshot> {
         return Err(invalid(format!("Window {id} is recording")));
     }
     w.last_active = Instant::now();
-    Ok(WindowSnapshot { rect: w.rect, thread_id: w.thread_id, provider: w.provider, model: w.model.clone(), protocol: w.protocol.clone() })
+    Ok(WindowSnapshot {
+        rect: w.rect,
+        thread_id: w.thread_id,
+        provider: w.provider,
+        model: w.model.clone(),
+        protocol: w.protocol.clone(),
+        save_dir: w.save_dir.clone(),
+    })
 }
 
 /// Grab the pixels of `rect`, redact when the user asked for it, and encode for upload.
@@ -437,8 +478,17 @@ fn media_ref(path: &std::path::Path, image: &EncodedImage, t_ms: Option<u32>) ->
     MediaRef { path: path.to_string_lossy().into_owned(), mime: image.mime.to_string(), width: image.width, height: image.height, t_ms }
 }
 
-fn answer_turn(model: &str) -> NewTurn {
-    NewTurn { role: Role::Assistant, kind: TurnKind::Answer, text: String::new(), media: Vec::new(), clip_path: None, status: TurnStatus::Pending, model: Some(model.to_string()) }
+fn answer_turn(model: &str, parent_turn_id: Option<i64>) -> NewTurn {
+    NewTurn {
+        role: Role::Assistant,
+        kind: TurnKind::Answer,
+        text: String::new(),
+        media: Vec::new(),
+        clip_path: None,
+        status: TurnStatus::Pending,
+        model: Some(model.to_string()),
+        parent_turn_id,
+    }
 }
 
 /// The core loop: capture one Window and dispatch its AI request immediately (PRD §5.3).
@@ -463,17 +513,29 @@ pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
     let size = bytes.len();
     core.cache_media(media.path.clone(), bytes.clone());
     // The request is served from the cache; the disk write happens beside it.
+    let copy_dir = snap.save_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = std::fs::write(&path, &*bytes) {
             tracing::error!("saving capture failed: {e}");
+        }
+        if let Some(dir) = copy_dir {
+            let dir_path = std::path::Path::new(&dir);
+            if let Err(e) = std::fs::create_dir_all(dir_path) {
+                tracing::warn!("creating Window {id} capture folder failed: {e}");
+            } else {
+                let copy_path = Paths::unique_file(dir_path, &format!("Window-{id}"), "png");
+                if let Err(e) = std::fs::write(&copy_path, &*bytes) {
+                    tracing::warn!("saving Window {id} capture copy failed: {e}");
+                }
+            }
         }
     });
 
     let user_turn_id = core.db.add_turn(
         snap.thread_id,
-        NewTurn { role: Role::User, kind: TurnKind::Capture, text: String::new(), media: vec![media], clip_path: None, status: TurnStatus::Done, model: None },
+        NewTurn { role: Role::User, kind: TurnKind::Capture, text: String::new(), media: vec![media], clip_path: None, status: TurnStatus::Done, model: None, parent_turn_id: None },
     )?;
-    let answer_turn_id = core.db.add_turn(snap.thread_id, answer_turn(&snap.model))?;
+    let answer_turn_id = core.db.add_turn(snap.thread_id, answer_turn(&snap.model, None))?;
     {
         let mut metrics = core.metrics.lock();
         metrics.capture_encode_ms = Some(encode_ms);
@@ -647,7 +709,7 @@ pub fn qc_submit(core: &CoreRef, id: u8, text: &str) -> IpcResult<()> {
                 }
                 Ok(())
             } else {
-                send_followup(core, ctx.thread_id, text, None)
+                send_followup(core, ctx.thread_id, text, None, None, None)
             }
         }
     }
@@ -658,13 +720,13 @@ fn resend_with_context(core: &CoreRef, id: u8, ctx: CaptureCtx, text: &str) -> I
     let snap = {
         let windows = core.windows.lock();
         let w = windows.get(&id).ok_or_else(|| IpcError::not_found(format!("Window {id}")))?;
-        WindowSnapshot { rect: w.rect, thread_id: w.thread_id, provider: w.provider, model: w.model.clone(), protocol: w.protocol.clone() }
+        WindowSnapshot { rect: w.rect, thread_id: w.thread_id, provider: w.provider, model: w.model.clone(), protocol: w.protocol.clone(), save_dir: w.save_dir.clone() }
     };
     let thread = core.db.get_thread(ctx.thread_id)?.ok_or_else(|| IpcError::not_found("thread"))?;
     let tail: Vec<i64> = thread.turns.iter().rev().take(2).map(|t| t.id).collect();
     if snap.thread_id != ctx.thread_id || tail != [ctx.answer_turn_id, ctx.user_turn_id] {
         // Something else was added to the thread meanwhile: the context becomes a follow-up.
-        return send_followup(core, ctx.thread_id, text, None);
+        return send_followup(core, ctx.thread_id, text, None, None, None);
     }
     // Take the turn away from the running task before cancelling, so it exits without a trace.
     if let Some(old) = core.gens.lock().remove(&ctx.answer_turn_id) {
@@ -673,7 +735,7 @@ fn resend_with_context(core: &CoreRef, id: u8, ctx: CaptureCtx, text: &str) -> I
     core.emit(EVT_STREAM, StreamEvent::End { thread_id: ctx.thread_id, turn_id: ctx.answer_turn_id, status: TurnStatus::Cancelled, error: None });
     core.db.delete_turn(ctx.answer_turn_id)?;
     core.db.set_turn_text(ctx.user_turn_id, text)?;
-    let answer_turn_id = core.db.add_turn(ctx.thread_id, answer_turn(&snap.model))?;
+    let answer_turn_id = core.db.add_turn(ctx.thread_id, answer_turn(&snap.model, None))?;
     start_generation(
         core,
         GenRequest {
@@ -905,7 +967,7 @@ async fn run_generation(core: CoreRef, request: GenRequest, cancel: Cancellation
     // Plan A: context typed while this answer was streaming goes out as the next message.
     if let Some(text) = queued {
         if status != TurnStatus::Cancelled {
-            if let Err(e) = send_followup(&core, request.thread_id, &text, None) {
+            if let Err(e) = send_followup(&core, request.thread_id, &text, None, None, None) {
                 tracing::warn!("queued context: {}", e.message);
             }
         }
@@ -967,21 +1029,40 @@ fn build_request(
     }
     kept.append(&mut pending);
 
-    // Only turns inside the vision window have their files read; older ones get a placeholder
-    // that `apply_sliding_vision_window` strips (and annotates) below.
+    // If the turn being answered is linked to a specific capture, keep that capture's pixels
+    // loaded even if it fell outside the sliding vision window, and label the link for the model.
+    let linked_parent = kept.last().and_then(|t| t.parent_turn_id);
+    let mut capture_numbers: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    let mut cap_idx = 0usize;
+    for t in &kept {
+        if t.role == Role::User && matches!(t.kind, TurnKind::Capture | TurnKind::Recording) {
+            cap_idx += 1;
+            capture_numbers.insert(t.id, cap_idx);
+        }
+    }
+
+    // Only turns inside the vision window (plus any explicitly linked parent capture) have their
+    // files read; older ones get a placeholder that `apply_sliding_vision_window` strips below.
     let media_turns = kept.iter().filter(|t| t.role == Role::User && !t.media.is_empty()).count();
     let first_loaded = media_turns.saturating_sub(recent_images as usize + 1);
     let mut seen_media = 0usize;
     let mut turns: Vec<ChatTurn> = Vec::new();
+    let mut linked_turn_idx: Option<usize> = None;
     for turn in kept {
         if turn.role == Role::Assistant {
             turns.push(ChatTurn::assistant(turn.text.clone()));
             continue;
         }
         let mut text = turn.text.clone();
+        if let Some(pid) = turn.parent_turn_id {
+            if let Some(n) = capture_numbers.get(&pid) {
+                text = format!("[Referring specifically to Capture #{n}]\n{text}");
+            }
+        }
         let mut media: Vec<Media> = Vec::new();
         if !turn.media.is_empty() {
-            let load = seen_media >= first_loaded;
+            let is_linked_parent = linked_parent == Some(turn.id);
+            let load = seen_media >= first_loaded || is_linked_parent;
             seen_media += 1;
             if !load {
                 media.push(Media::Image { mime: "image/png".into(), data: Arc::new(Vec::new()) });
@@ -1011,6 +1092,14 @@ fn build_request(
                     text = CAPTURE_PROMPT.to_string();
                 }
             }
+            if let Some(n) = capture_numbers.get(&turn.id) {
+                if linked_parent.is_some() {
+                    text = format!("[Capture #{n}]\n{text}");
+                }
+            }
+            if is_linked_parent {
+                linked_turn_idx = Some(turns.len());
+            }
         }
         // Providers want alternating roles: fold consecutive user turns into one.
         match turns.last_mut() {
@@ -1024,7 +1113,15 @@ fn build_request(
             _ => turns.push(ChatTurn::user(text, media)),
         }
     }
+    let saved_linked_media = linked_turn_idx.and_then(|i| turns.get(i).map(|t| t.media.clone()));
     inference::apply_sliding_vision_window(&mut turns, recent_images);
+    if let (Some(i), Some(media)) = (linked_turn_idx, saved_linked_media) {
+        if let Some(t) = turns.get_mut(i) {
+            if t.media.is_empty() && !media.is_empty() {
+                t.media = media;
+            }
+        }
+    }
     for turn in &mut turns {
         turn.media.retain(|m| match m {
             Media::Image { data, .. } | Media::Video { data, .. } => !data.is_empty(),
@@ -1043,13 +1140,95 @@ fn thread_target(core: &CoreRef, thread: &Thread) -> (Option<u8>, ProviderId, St
     }
 }
 
-/// A typed follow-up in a thread (optionally switching models mid-thread, PRD §7.2).
-pub fn send_followup(core: &CoreRef, thread_id: i64, text: &str, choice: Option<ModelChoice>) -> IpcResult<()> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err(invalid("Type a message first"));
+fn attach_paths(core: &CoreRef, paths: &[String], text: &mut String, media: &mut Vec<MediaRef>) {
+    const MAX_TEXT_BYTES: usize = 64 * 1024;
+    const MAX_DIR_ENTRIES: usize = 60;
+    for raw in paths {
+        let p = std::path::Path::new(raw.trim());
+        if !p.exists() {
+            continue;
+        }
+        if p.is_dir() {
+            let mut names: Vec<String> = std::fs::read_dir(p)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok())
+                .map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if e.path().is_dir() { format!("{name}/") } else { name }
+                })
+                .collect();
+            names.sort();
+            let total = names.len();
+            names.truncate(MAX_DIR_ENTRIES);
+            let mut block = format!("\n\n[Attached folder: {}]\n", p.display());
+            if names.is_empty() {
+                block.push_str("(empty folder)");
+            } else {
+                for n in &names {
+                    block.push_str("- ");
+                    block.push_str(n);
+                    block.push('\n');
+                }
+                if total > MAX_DIR_ENTRIES {
+                    block.push_str(&format!("... and {} more items\n", total - MAX_DIR_ENTRIES));
+                }
+            }
+            text.push_str(block.trim_end());
+            continue;
+        }
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let img_mime = match ext.as_str() {
+            "png" => Some("image/png"),
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "webp" => Some("image/webp"),
+            "gif" => Some("image/gif"),
+            _ => None,
+        };
+        if let Some(mime) = img_mime {
+            if let Ok(bytes) = std::fs::read(p) {
+                let (w, h) = image::load_from_memory(&bytes).map(|im| (im.width(), im.height())).unwrap_or((0, 0));
+                let dest = Paths::unique_file(&core.paths.captures(), "attach", &ext);
+                if std::fs::write(&dest, &bytes).is_ok() {
+                    let dest_str = dest.to_string_lossy().into_owned();
+                    core.cache_media(dest_str.clone(), Arc::new(bytes));
+                    media.push(MediaRef { path: dest_str, mime: mime.to_string(), width: w, height: h, t_ms: None });
+                }
+            }
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(p) {
+            let slice = &bytes[..bytes.len().min(MAX_TEXT_BYTES)];
+            if let Ok(content) = std::str::from_utf8(slice) {
+                let label = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| raw.clone());
+                let truncated = if bytes.len() > MAX_TEXT_BYTES { "\n... (truncated)" } else { "" };
+                text.push_str(&format!("\n\n[Attached file: {label}]\n```\n{content}{truncated}\n```"));
+            }
+        }
+    }
+}
+
+/// A typed follow-up in a thread (optionally switching models mid-thread, linking to a specific
+/// capture turn, or attaching files/folders).
+pub fn send_followup(
+    core: &CoreRef,
+    thread_id: i64,
+    text: &str,
+    choice: Option<ModelChoice>,
+    parent_turn_id: Option<i64>,
+    attachments: Option<Vec<String>>,
+) -> IpcResult<()> {
+    let mut full_text = text.trim().to_string();
+    let mut media: Vec<MediaRef> = Vec::new();
+    if let Some(paths) = attachments {
+        attach_paths(core, &paths, &mut full_text, &mut media);
+    }
+    if full_text.is_empty() && media.is_empty() {
+        return Err(invalid("Type a message or attach a file first"));
     }
     let thread = core.db.get_thread(thread_id)?.ok_or_else(|| IpcError::not_found("thread"))?;
+    let parent_turn_id = parent_turn_id.filter(|pid| thread.turns.iter().any(|t| t.id == *pid));
     let (window_id, mut provider, mut model, protocol) = thread_target(core, &thread);
     if let Some(choice) = choice.filter(|c| !c.model.is_empty()) {
         provider = choice.provider;
@@ -1058,9 +1237,18 @@ pub fn send_followup(core: &CoreRef, thread_id: i64, text: &str, choice: Option<
     }
     core.db.add_turn(
         thread_id,
-        NewTurn { role: Role::User, kind: TurnKind::Text, text: text.to_string(), media: Vec::new(), clip_path: None, status: TurnStatus::Done, model: None },
+        NewTurn {
+            role: Role::User,
+            kind: TurnKind::Text,
+            text: full_text,
+            media,
+            clip_path: None,
+            status: TurnStatus::Done,
+            model: None,
+            parent_turn_id,
+        },
     )?;
-    let answer_turn_id = core.db.add_turn(thread_id, answer_turn(&model))?;
+    let answer_turn_id = core.db.add_turn(thread_id, answer_turn(&model, parent_turn_id))?;
     if let Some(id) = window_id {
         core.touch(id);
     }
@@ -1116,13 +1304,44 @@ pub fn new_thread(core: &CoreRef, id: u8) -> IpcResult<i64> {
 
 // ── Chat panels & delivery ──────────────────────────────────────────────────────────────────
 
-fn panel_visible(core: &CoreRef, id: u8) -> bool {
-    core.app.get_webview_window(&webviews::chat_label(id)).is_some_and(|w| w.is_visible().unwrap_or(false))
+fn harness_visible(core: &CoreRef) -> bool {
+    core.app.get_webview_window(webviews::HARNESS).is_some_and(|w| w.is_visible().unwrap_or(false))
 }
 
-/// Open (or re-show) a Window's Agent Chat Panel without taking focus, and clear its badge.
+fn panel_visible(core: &CoreRef, id: u8) -> bool {
+    if core.app.get_webview_window(&webviews::chat_label(id)).is_some_and(|w| w.is_visible().unwrap_or(false)) {
+        return true;
+    }
+    harness_visible(core) && core.windows.lock().get(&id).is_some_and(|w| w.panel_open)
+}
+
+/// Open (or focus) the centralized tabbed Harness workspace. Never activates.
+pub fn open_harness(core: &CoreRef, focus_window_id: Option<u8>) -> IpcResult<()> {
+    let anchor = focus_window_id.and_then(|id| core.windows.lock().get(&id).map(|w| w.rect));
+    webviews::open_harness(core, focus_window_id, anchor)?;
+    if let Some(id) = focus_window_id {
+        let changed = {
+            let mut windows = core.windows.lock();
+            windows.get_mut(&id).is_some_and(|w| {
+                let changed = !w.panel_open || w.unread;
+                w.panel_open = true;
+                w.unread = false;
+                changed
+            })
+        };
+        if changed {
+            sync_window(core, id);
+        }
+    }
+    Ok(())
+}
+
+/// Open (or re-show) a Window's Agent Chat Panel (or switch to its tab in the Harness) without taking focus.
 pub fn open_panel(core: &CoreRef, id: u8) -> IpcResult<()> {
     let rect = core.windows.lock().get(&id).map(|w| w.rect).ok_or_else(|| IpcError::not_found(format!("Window {id}")))?;
+    if core.settings.get().chat.use_harness {
+        return open_harness(core, Some(id));
+    }
     let label = webviews::chat_label(id);
     webviews::open_chat_panel(core, &label, format!("view=chat&id={id}&label={label}"), Some(rect))?;
     let changed = {
@@ -1153,6 +1372,18 @@ pub fn open_thread(core: &CoreRef, thread_id: i64) -> IpcResult<()> {
 
 /// The panel was hidden or closed.
 pub fn panel_closed(core: &CoreRef, label: &str) {
+    if label == webviews::HARNESS {
+        let mut changed = false;
+        for w in core.windows.lock().values_mut() {
+            if std::mem::replace(&mut w.panel_open, false) {
+                changed = true;
+            }
+        }
+        if changed {
+            core.emit_windows();
+        }
+        return;
+    }
     if let Some(id) = webviews::chat_window_id(label) {
         let changed = core.windows.lock().get_mut(&id).is_some_and(|w| std::mem::replace(&mut w.panel_open, false));
         if changed {
@@ -1162,8 +1393,8 @@ pub fn panel_closed(core: &CoreRef, label: &str) {
 }
 
 pub fn close_panel(core: &CoreRef, label: &str) {
-    if webviews::chat_window_id(label).is_some() {
-        // A live Window's panel is only hidden, so the next answer can pop it back instantly.
+    if label == webviews::HARNESS || webviews::chat_window_id(label).is_some() {
+        // A live Window's panel (or the Harness) is only hidden, so reopening is instant.
         webviews::hide_label(core, label);
     } else {
         webviews::close_label(core, label);
@@ -1184,10 +1415,10 @@ pub fn mark_read(core: &CoreRef, id: u8) {
     }
 }
 
-/// Hotkey: collapse / expand the most recently used Window's panel (opening it if needed).
+/// Hotkey: collapse / expand the most recently used Window's panel (or the Harness).
 pub fn toggle_panel(core: &CoreRef) {
     let Some(id) = core.most_recent_window() else { return };
-    let label = webviews::chat_label(id);
+    let label = if core.settings.get().chat.use_harness { webviews::HARNESS.to_string() } else { webviews::chat_label(id) };
     if !panel_visible(core, id) {
         let _ = open_panel(core, id);
         webviews::set_panel_collapsed(core, &label, false);
@@ -1230,7 +1461,17 @@ pub async fn send_turn_to(core: &CoreRef, turn_id: i64, target: SendTo) -> IpcRe
             Ok("Copied to the clipboard".into())
         }
         SendTo::File => {
-            let dir = if settings.send_to_config.file_dir.trim().is_empty() { Paths::default_export_dir() } else { settings.send_to_config.file_dir.trim().into() };
+            let window_dir = core.windows.lock().values().find(|w| w.thread_id == thread.id).and_then(|w| w.save_dir.clone());
+            let dir = window_dir
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    if settings.send_to_config.file_dir.trim().is_empty() {
+                        Paths::default_export_dir()
+                    } else {
+                        settings.send_to_config.file_dir.trim().into()
+                    }
+                });
             let path = blocking(move || export::to_file(&payload, &dir)).await?.map_err(|e| IpcError::new("io", format!("{e:#}")))?;
             Ok(format!("Saved to {}", path.display()))
         }
@@ -1409,14 +1650,14 @@ async fn dispatch_recording(core: &CoreRef, id: u8, snap: WindowSnapshot, clip: 
     }
     let user_turn_id = core.db.add_turn(
         snap.thread_id,
-        NewTurn { role: Role::User, kind: TurnKind::Recording, text: String::new(), media: refs, clip_path, status: TurnStatus::Done, model: None },
+        NewTurn { role: Role::User, kind: TurnKind::Recording, text: String::new(), media: refs, clip_path, status: TurnStatus::Done, model: None, parent_turn_id: None },
     )?;
     {
         let mut cache = core.fresh_recordings.lock();
         cache.clear();
         cache.insert(user_turn_id, fresh);
     }
-    let answer_turn_id = core.db.add_turn(snap.thread_id, answer_turn(&snap.model))?;
+    let answer_turn_id = core.db.add_turn(snap.thread_id, answer_turn(&snap.model, None))?;
     start_generation(
         core,
         GenRequest {
@@ -1493,10 +1734,36 @@ pub async fn handle_overlay(core: &CoreRef, event: OverlayEvent) {
                 core.emit_windows();
             }
         }
-        OverlayEvent::CloseClicked { id } => log_err("close", close_window(core, id)),
-        OverlayEvent::CameraClicked { id } | OverlayEvent::InteriorClicked { id } => {
+        OverlayEvent::CloseClicked { id } => {
+            let core = core.clone();
+            spawn(async move { log_err("close", request_close_window(&core, id).await); });
+        }
+        OverlayEvent::CameraClicked { id } => {
             if let Err(e) = capture_window(core, id).await {
                 report(core, "Capture failed", e.message);
+            }
+        }
+        OverlayEvent::InteriorClicked { id } => {
+            let cooldown_s = core.settings.get().click_to_capture_cooldown_s;
+            let allowed = {
+                let mut windows = core.windows.lock();
+                match windows.get_mut(&id) {
+                    Some(w) => {
+                        if cooldown_s > 0.0 && w.last_click_capture.is_some_and(|t| t.elapsed().as_secs_f32() < cooldown_s) {
+                            tracing::debug!(id, cooldown_s, "click-to-capture ignored during cooldown");
+                            false
+                        } else {
+                            w.last_click_capture = Some(Instant::now());
+                            true
+                        }
+                    }
+                    None => false,
+                }
+            };
+            if allowed {
+                if let Err(e) = capture_window(core, id).await {
+                    report(core, "Capture failed", e.message);
+                }
             }
         }
         OverlayEvent::RecordClicked { id } => {
@@ -1551,9 +1818,10 @@ pub async fn handle_hotkey(core: &CoreRef, action: HotkeyAction) {
         HotkeyAction::QuickContextFocus => qc_focus_hotkey(core),
         HotkeyAction::TogglePanel => toggle_panel(core),
         HotkeyAction::CloseWindow => {
-            // PRD §5.6: the global close hotkey closes the most recently active Window.
+            // The global close hotkey closes the most recently active Window (confirming if chat is open).
             if let Some(id) = core.most_recent_window() {
-                log_err("close", close_window(core, id));
+                let core = core.clone();
+                spawn(async move { log_err("close", request_close_window(&core, id).await); });
             }
         }
     }

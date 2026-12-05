@@ -111,6 +111,21 @@ describe('chat text helpers', () => {
     expect(groupCards([reply(9, 'orphan')])[0]).toMatchObject({ key: 9, user: null });
   });
 
+  it('nests snip-linked follow-ups inside the linked capture card', () => {
+    const linkedQ = mockTurn({ id: 10, role: 'user', kind: 'text', text: 'Explain line 2', parentTurnId: 1 });
+    const linkedA = mockTurn({ id: 11, role: 'assistant', kind: 'answer', text: 'Line 2 assigns x.', parentTurnId: 1 });
+    const normalQ = mockTurn({ id: 12, role: 'user', kind: 'text', text: 'General question' });
+    const normalA = mockTurn({ id: 13, role: 'assistant', kind: 'answer', text: 'General answer.' });
+    const cards = groupCards([user(1), reply(2, 'first'), user(4), reply(5, 'second'), linkedQ, linkedA, normalQ, normalA]);
+    expect(cards.map((c) => c.key)).toEqual([1, 4, 12]);
+    expect(cards[0].captureIndex).toBe(1);
+    expect(cards[1].captureIndex).toBe(2);
+    expect(cards[0].replies).toHaveLength(1);
+    expect(cards[0].replies[0].user?.id).toBe(10);
+    expect(cards[0].replies[0].answers.map((a) => a.id)).toEqual([11]);
+    expect(cards[2].replies).toHaveLength(0);
+  });
+
   it('takes the short answer from the first block, three lines at most', () => {
     expect(shortAnswer('One\nTwo\nThree\nFour\n\nLater')).toBe('One\nTwo\nThree');
     expect(shortAnswer('\n\nOnly line  \n\n- why')).toBe('Only line');

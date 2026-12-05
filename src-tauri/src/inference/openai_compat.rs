@@ -53,6 +53,57 @@ pub(crate) fn chat_completions_url(base_url: &str) -> Option<String> {
     })
 }
 
+/// The `/models` discovery endpoint corresponding to a user-entered base URL.
+pub(crate) fn models_url(base_url: &str) -> Option<String> {
+    let completions = chat_completions_url(base_url)?;
+    completions.strip_suffix("/chat/completions").map(|prefix| format!("{prefix}/models"))
+}
+
+pub(crate) fn parse_models_response(value: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(data) = value.get("data").and_then(Value::as_array) {
+        for item in data {
+            if let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                ids.push(id.to_string());
+            }
+        }
+    } else if let Some(models) = value.get("models").and_then(Value::as_array) {
+        for item in models {
+            if let Some(id) = item.get("name").or_else(|| item.get("id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Query `GET <base>/models` on an OpenAI-compatible endpoint so the user can pick exact model IDs.
+pub async fn list_models(base_url: &str, api_key: Option<String>) -> Result<Vec<String>, ProviderError> {
+    let url = models_url(base_url)
+        .ok_or_else(|| ProviderError::Other("The OpenAI-compatible base URL must start with http:// or https://".into()))?;
+    let client = http::client_for(&url)?;
+    let api_key = api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let cancel = CancellationToken::new();
+    let response = http::send(
+        || {
+            let mut req = client.get(&url).header(ACCEPT, "application/json");
+            if let Some(key) = &api_key {
+                req = req.header(AUTHORIZATION, format!("Bearer {key}"));
+            }
+            req
+        },
+        &cancel,
+        http::status_error,
+    )
+    .await?;
+    let bytes = response.bytes().await.map_err(http::network_error)?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| ProviderError::Other("The server did not return a JSON model list at /models".into()))?;
+    Ok(parse_models_response(&value))
+}
+
 fn completion_tokens_field(url: &str) -> &'static str {
     let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase));
     if host.as_deref() == Some("api.openai.com") {
@@ -320,7 +371,20 @@ mod tests {
         }
         for bad in ["", "localhost:11434", "ftp://host/v1", "not a url"] {
             assert_eq!(chat_completions_url(bad), None, "{bad}");
+            assert_eq!(models_url(bad), None, "{bad}");
         }
+        assert_eq!(models_url("https://api.openai.com/v1").as_deref(), Some("https://api.openai.com/v1/models"));
+        assert_eq!(models_url("https://api.openai.com").as_deref(), Some("https://api.openai.com/v1/models"));
+        assert_eq!(models_url("https://api.openai.com/v1/chat/completions").as_deref(), Some("https://api.openai.com/v1/models"));
+        assert_eq!(models_url("https://openrouter.ai/api/v1").as_deref(), Some("https://openrouter.ai/api/v1/models"));
+        assert_eq!(
+            parse_models_response(&json!({ "data": [{ "id": "gpt-4o" }, { "id": "gpt-4o-mini" }, { "id": "gpt-4o" }] })),
+            vec!["gpt-4o".to_string(), "gpt-4o-mini".to_string()]
+        );
+        assert_eq!(
+            parse_models_response(&json!({ "models": [{ "name": "qwen2.5vl" }] })),
+            vec!["qwen2.5vl".to_string()]
+        );
         assert!(matches!(new("nonsense".into(), None), Err(ProviderError::Other(_))));
     }
 

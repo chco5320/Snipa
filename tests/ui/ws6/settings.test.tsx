@@ -218,8 +218,8 @@ describe('Settings: Windows', () => {
     fireEvent.change(screen.getByLabelText('Window 2 provider'), { target: { value: 'claude' } });
     fireEvent.change(screen.getByLabelText('Window 2 send to'), { target: { value: 'obsidian' } });
     fireEvent.change(screen.getByLabelText('Window 2 model'), { target: { value: 'claude-opus-5-5' } });
-    await waitFor(() => expect(sent()?.windowPresets[1]).toEqual({ color: DEFAULT_PALETTE[1], protocol: 'explain', provider: 'claude', model: 'claude-opus-5-5', sendTo: 'obsidian' }));
-    expect(sent().windowPresets[0]).toEqual({ color: DEFAULT_PALETTE[0], protocol: null, provider: null, model: null, sendTo: null });
+    await waitFor(() => expect(sent()?.windowPresets[1]).toEqual({ color: DEFAULT_PALETTE[1], protocol: 'explain', provider: 'claude', model: 'claude-opus-5-5', sendTo: 'obsidian', saveDir: null }));
+    expect(sent().windowPresets[0]).toEqual({ color: DEFAULT_PALETTE[0], protocol: null, provider: null, model: null, sendTo: null, saveDir: null });
 
     fireEvent.change(screen.getByLabelText('Window 2 provider'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('Window 2 model'), { target: { value: '  ' } });
@@ -406,7 +406,7 @@ describe('Settings: About', () => {
   it('shows the version from the bootstrap and the licence, and a project link only when one is set', async () => {
     await open('about');
     expect(screen.getByText('0.1.0-mock')).toBeInTheDocument();
-    expect(screen.getByText('MIT')).toBeInTheDocument();
+    expect(screen.getByText('GPL-3.0')).toBeInTheDocument();
     const link = screen.queryByRole('link', { name: 'Open on GitHub' });
     if (!PROJECT_URL) {
       expect(link).toBeNull();

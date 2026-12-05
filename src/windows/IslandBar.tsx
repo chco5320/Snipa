@@ -49,13 +49,24 @@ function statusWords(w: AiWindowInfo): string {
   return `${name} ${state}`;
 }
 
-/** One dot per open Window in its pastel colour; pulses while generating, warn while recording. */
+/** One dot per open Window in its pastel colour; pulses while generating, warn while recording.
+ *  Clicking a dot opens that Window's chat panel / tab; clicking the cell opens the workspace. */
 function WindowStatus({ windows, tipSide }: { windows: AiWindowInfo[]; tipSide: 'left' | 'right' }) {
   const ordered = [...windows].sort((a, b) => a.id - b.id);
   const summary = ordered.length ? ordered.map(statusWords).join(', ') : 'No Windows open';
+  const tip = ordered.length ? `${summary} — click to open chat` : 'No Windows open — click to open workspace';
   return (
-    <Tip text={summary} side={tipSide}>
-      <div className="island-status" role="status" aria-label={summary}>
+    <Tip text={tip} side={tipSide}>
+      <div
+        className="island-status"
+        role="status"
+        aria-label={summary}
+        onClick={(e) => {
+          const dot = (e.target as HTMLElement).closest<HTMLElement>('[data-window]');
+          if (dot) run(api.openPanel(Number(dot.dataset.window)));
+          else run(api.openHarness(ordered[0]?.id));
+        }}
+      >
         {ordered.map((w) => (
           <span key={w.id} className="island-dot" data-window={w.id} data-status={w.status} style={{ '--dot': w.color } as CSSProperties} />
         ))}

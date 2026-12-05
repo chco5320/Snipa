@@ -1,12 +1,12 @@
 /** Chat panel header: the drag region, the Window's identity, and the panel's actions and pickers. */
 import { type FormEvent, useEffect, useState } from 'react';
-import { Camera, Clipboard, Copy, Cpu, FileDown, FileText, MessageSquarePlus, NotebookPen, PanelRightClose, Scaling, ScrollText, Share2, Webhook, X } from 'lucide-react';
+import { Camera, Clipboard, Copy, Cpu, FileDown, FileText, Folder, FolderOpen, MessageSquarePlus, NotebookPen, PanelRightClose, Scaling, ScrollText, Share2, Webhook, X } from 'lucide-react';
 import { api, on } from '../../lib/ipc';
 import type { AiWindowInfo, ModelChoice, PanelSize, ProtocolInfo, ProviderId, ProviderStatus, SendTo, Settings } from '../../lib/types';
 import { Button, IconButton, Spinner } from '../../ui/kit';
 import { MenuButton, MenuHeading, MenuItem } from './Menu';
 
-export type MenuId = 'model' | 'protocol' | 'size' | 'send';
+export type MenuId = 'model' | 'protocol' | 'size' | 'send' | 'folder';
 
 const ICON = { size: 16, strokeWidth: 1.75 } as const;
 
@@ -14,6 +14,7 @@ export interface HeaderActions {
   capture: () => void;
   chooseModel: (choice: ModelChoice) => void;
   chooseProtocol: (name: string) => void;
+  setSaveDir: (dir: string | null) => void;
   size: (size: PanelSize) => void;
   collapse: () => void;
   newThread: () => void;
@@ -171,6 +172,38 @@ export function Header({ title, color, generating, live, settings, panelSize, pr
         {live && (
           <MenuButton tip="Choose protocol" label="Protocol" icon={<ScrollText {...ICON} />} open={menu === 'protocol'} onToggle={toggle('protocol')} onClose={close}>
             <ProtocolMenu current={protocol} onChoose={pick(actions.chooseProtocol)} />
+          </MenuButton>
+        )}
+        {live && (
+          <MenuButton
+            tip={live.saveDir ? `Capture folder: ${live.saveDir}` : 'Set capture folder'}
+            label="Capture folder"
+            icon={live.saveDir ? <FolderOpen {...ICON} /> : <Folder {...ICON} />}
+            open={menu === 'folder'}
+            onToggle={toggle('folder')}
+            onClose={close}
+          >
+            {live.saveDir && <p className="menu-note mono">{live.saveDir}</p>}
+            <MenuItem
+              icon={<Folder {...ICON} />}
+              onSelect={pick(() => {
+                void api.pickFolder(`Capture folder for ${title}`).then((dir) => {
+                  if (dir) actions.setSaveDir(dir);
+                });
+              })}
+            >
+              {live.saveDir ? 'Change folder…' : 'Choose folder…'}
+            </MenuItem>
+            {live.saveDir && (
+              <>
+                <MenuItem icon={<FolderOpen {...ICON} />} onSelect={pick(() => { void api.openFolder(live.saveDir!); })}>
+                  Open in Explorer
+                </MenuItem>
+                <MenuItem icon={<X {...ICON} />} onSelect={pick(() => actions.setSaveDir(null))}>
+                  Clear folder
+                </MenuItem>
+              </>
+            )}
           </MenuButton>
         )}
         <MenuButton tip="Panel size" label="Panel size" icon={<Scaling {...ICON} />} open={menu === 'size'} onToggle={toggle('size')} onClose={close}>

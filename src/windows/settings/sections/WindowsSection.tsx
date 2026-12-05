@@ -1,6 +1,7 @@
-import { RotateCcw } from 'lucide-react';
+import { Folder, RotateCcw, X } from 'lucide-react';
+import { api } from '../../../lib/ipc';
 import type { ProviderId, SendTo } from '../../../lib/types';
-import { IconButton } from '../../../ui/kit';
+import { Button, IconButton } from '../../../ui/kit';
 import { DEFAULT_PALETTE, PALETTE_NAMES, PROVIDER_LABEL, SEND_TO_OPTIONS } from '../constants';
 import { Group, Page, Row, SliderRow } from '../parts';
 import { useStore } from '../store';
@@ -83,6 +84,18 @@ export function WindowsSection() {
                     {SEND_TO_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                 </label>
+              </div>
+              <div className="set-window-folder">
+                <span className="meta">Capture folder</span>
+                <span className="mono truncate set-window-folder__path">{preset.saveDir || 'Default (history only)'}</span>
+                <Button size="sm" onClick={() => void api.pickFolder(`Capture folder for Window ${n}`).then((dir) => { if (dir) update((d) => { d.windowPresets[i].saveDir = dir; }); })}>
+                  <Folder size={14} /> Choose
+                </Button>
+                {preset.saveDir && (
+                  <IconButton size="sm" tip="Clear capture folder" onClick={() => update((d) => { d.windowPresets[i].saveDir = null; })}>
+                    <X size={14} />
+                  </IconButton>
+                )}
               </div>
             </div>
           );

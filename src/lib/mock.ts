@@ -17,7 +17,7 @@ export function defaultSettings(): Settings {
   return {
     theme: 'dark',
     accent: '#9ccbf2',
-    windowPresets: PALETTE.map((color) => ({ color, protocol: null, provider: null, model: null, sendTo: null })),
+    windowPresets: PALETTE.map((color) => ({ color, protocol: null, provider: null, model: null, sendTo: null, saveDir: null })),
     fillOpacity: 0.08,
     borderOpacity: 0.85,
     hotkeys: {
@@ -33,6 +33,7 @@ export function defaultSettings(): Settings {
     quickContext: { enabled: true, seconds: 5, plan: 'abort_resend' },
     delivery: 'auto_popup',
     clickToCapture: false,
+    clickToCaptureCooldownS: 5,
     providers: {
       defaultProvider: 'gemini',
       defaultTier: 'fast',
@@ -48,7 +49,7 @@ export function defaultSettings(): Settings {
       cap: { maxSeconds: 15, maxEdge: 1280, fps: 10, maxPayloadBytes: 5 * 1024 * 1024, hardwareEncoder: false, fromHardware: false, summary: 'Standard laptop defaults: up to 15 s at 10 fps' },
     },
     classic: { mode: 'rect', delayS: 0, autoCopy: true, autoSave: true, saveDir: '', showToast: true },
-    chat: { startAnswersHidden: false, panelOpacity: 1, defaultSize: 'mid' },
+    chat: { startAnswersHidden: false, panelOpacity: 1, defaultSize: 'mid', openOnWindowCreate: true, useHarness: true },
     defaultProtocol: 'fast-answer',
     privacy: { preSendRedaction: false, localOnly: false },
     history: { retentionDays: 30 },
@@ -64,12 +65,12 @@ export function mockWindow(id: number, patch: Partial<AiWindowInfo> = {}): AiWin
   return {
     id, kind: 'region', rect: { x: 100 * id, y: 100, w: 480, h: 320 }, color: PALETTE[id - 1], hotkey: `Ctrl+Alt+${id}`,
     status: 'idle', unread: false, threadId: id, protocol: 'fast-answer', provider: 'gemini', model: 'gemini-flash-lite-latest',
-    sendTo: 'clipboard', recordingRemainingMs: null, recordingTotalMs: null, panelOpen: false, ...patch,
+    sendTo: 'clipboard', saveDir: null, recordingRemainingMs: null, recordingTotalMs: null, panelOpen: false, ...patch,
   };
 }
 
 export function mockTurn(patch: Partial<Turn> & Pick<Turn, 'id' | 'role' | 'kind'>): Turn {
-  return { threadId: 1, text: '', media: [], clipPath: null, status: 'done', error: null, model: null, createdAt: Date.now(), ...patch };
+  return { threadId: 1, text: '', media: [], clipPath: null, status: 'done', error: null, model: null, parentTurnId: null, createdAt: Date.now(), ...patch };
 }
 
 const PROTOCOLS: ProtocolInfo[] = ['fast-answer', 'explain', 'extract-table', 'fix-error', 'translate'].map((name) => ({
@@ -160,6 +161,7 @@ const defaults: Record<string, Handler> = {
   has_secret: ({ name }) => mockState.secrets.has(name as string),
   provider_statuses: () => mockState.providers,
   test_provider: () => 'Connected',
+  list_openai_models: () => ['gpt-4o-mini', 'gpt-4o', 'qwen2.5vl'],
   hotkey_statuses: () => mockState.hotkeys,
   probe_hotkey: ({ combo }) => ({ combo, state: 'registered' }),
   rebind_hotkey: () => mockState.hotkeys,
@@ -186,7 +188,10 @@ const defaults: Record<string, Handler> = {
   patch_window: ({ id, patch }) => {
     const w = mockState.windows.find((x) => x.id === id);
     if (!w) return reject('not_found', 'Window not found');
-    for (const [k, v] of Object.entries(patch as object)) if (v !== null && v !== undefined) (w as unknown as Record<string, unknown>)[k] = v;
+    for (const [k, v] of Object.entries(patch as object)) {
+      if (k === 'saveDir' && typeof v === 'string') w.saveDir = v.trim() || null;
+      else if (v !== null && v !== undefined) (w as unknown as Record<string, unknown>)[k] = v;
+    }
     emitWindows();
     return w;
   },
@@ -253,6 +258,9 @@ const defaults: Record<string, Handler> = {
   get_dialog: () => mockState.dialog,
   mcp_info: () => ({ running: false, port: 47813, url: 'http://127.0.0.1:47813/mcp', token: null, stdioCommand: 'snipa.exe --mcp-stdio' }),
   pick_folder: () => null,
+  pick_files: () => [],
+  open_folder: () => undefined,
+  open_harness: () => undefined,
   pick_markdown_file: () => null,
 };
 

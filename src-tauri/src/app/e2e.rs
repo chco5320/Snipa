@@ -180,7 +180,14 @@ async fn dispatch(core: &CoreRef, body: &Value) -> IpcResult<Value> {
             sessions::handle_hotkey(core, arg(body, "action")?).await;
             Ok(Value::Null)
         }
-        "followup" => done(sessions::send_followup(core, arg(body, "threadId")?, &arg::<String>(body, "text")?, arg(body, "model")?)?),
+        "followup" => done(sessions::send_followup(
+            core,
+            arg(body, "threadId")?,
+            &arg::<String>(body, "text")?,
+            arg(body, "model")?,
+            body.get("parentTurnId").and_then(|v| v.as_i64()),
+            None,
+        )?),
         "retry" => done(sessions::retry_turn(core, arg(body, "turnId")?)?),
         "stop" => {
             sessions::stop_generation(core, arg(body, "threadId")?);

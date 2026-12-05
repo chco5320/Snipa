@@ -9,8 +9,7 @@ with a markup editor, local OCR, redaction and pinning, and no AI in the path un
 
 **[⬇ Download Snipa for Windows (.exe installer)](https://github.com/chco5320/Snipa/releases/latest)**
 
-> Status: `0.1.0`. Built and verified on Windows 11 (x64). See [What is verified](#what-is-verified)
-> for exactly what has and has not been tested.
+> Status: `0.1.0`. Built and verified on Windows 11 (x64).
 
 ## What it does
 
@@ -153,7 +152,7 @@ npm run tauri build
 ```
 
 The installer is written to `src-tauri\target\release\bundle\nsis\`, and the bare executable to
-`src-tauri\target\release\snipa.exe`. To publish a build for download, see [docs/RELEASING.md](docs/RELEASING.md).
+`src-tauri\target\release\snipa.exe`.
 
 ### With the GNU toolchain (no Visual Studio, no admin rights)
 
@@ -194,18 +193,16 @@ the pointer and capture the screen, so leave the machine alone while they run. T
 runner starts Snipa with a temporary data folder and a local mock model server; it needs no API
 key and touches none of your settings or saved keys.
 
-## What is verified
-
-See [`docs/VERIFICATION.md`](docs/VERIFICATION.md) for the acceptance checklist, the measured
-performance numbers and the list of things that could not be tested on the development machine.
-
 ## Architecture
 
 Tauri 2: a Rust backend that owns every native Windows concern (capture, overlay frames, hotkeys,
-recording, inference, storage) and a React 19 UI in WebView2 windows. The map of the code is in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); the product spec is
-[`Snipa_PRD_02.md`](Snipa_PRD_02.md).
+recording, inference, storage) and a React 19 UI in WebView2 windows.
 
-## License
+## License & Attribution
 
-[MIT](LICENSE)
+Copyright (C) 2026 **Chase Cowan**.
+
+Snipa is licensed under the **[GNU General Public License v3.0 (GPL-3.0-only)](LICENSE)**.
+All forks, redistributions, and derivative works must remain open-source under GPL-3.0, include
+a copy of the [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) files, and preserve original author
+attribution to Chase Cowan.

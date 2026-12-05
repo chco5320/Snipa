@@ -19,8 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint, GA_ROOT,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    WDA_EXCLUDEFROMCAPTURE, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_MOVING, WM_NCDESTROY,
-    WM_SIZING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WDA_EXCLUDEFROMCAPTURE, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+    WM_MOVING, WM_NCDESTROY, WM_SIZING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
 };
 
 use crate::ipc::{IslandMetrics, PhysRect};
@@ -196,19 +196,30 @@ pub fn set_island_clamp(clamp: IslandClamp) {
     *ISLAND_CLAMP.lock() = clamp;
 }
 
-/// Smallest physical size the island may be dragged to: every icon stays whole.
-pub fn clamp_island_size(clamp: &IslandClamp, scale: f64, width: i32, height: i32) -> (i32, i32) {
+/// Tight physical size the island snaps to during a resize drag: every icon stays whole,
+/// and dragging from a compact grid back to horizontal or into vertical slims the other axis
+/// instead of leaving voided space.
+pub fn clamp_island_size_for_edge(clamp: &IslandClamp, scale: f64, width: i32, height: i32, edge: Option<u32>) -> (i32, i32) {
     let to_px = |v: f64| (v * scale - 1e-6).ceil() as i32;
     if clamp.collapsed {
         return (to_px(clamp.orb), to_px(clamp.orb));
     }
+    let horizontal = match edge {
+        Some(WMSZ_LEFT | WMSZ_RIGHT) => Some(true),
+        Some(WMSZ_TOP | WMSZ_BOTTOM) => Some(false),
+        _ => None,
+    };
     match clamp.metrics {
         Some(metrics) => {
-            let (w, h) = metrics.clamp(width as f64 / scale, height as f64 / scale);
-            (to_px(w).max(width), to_px(h).max(height))
+            let (w, h) = metrics.snap_for_resize(width as f64 / scale, height as f64 / scale, horizontal);
+            (to_px(w), to_px(h))
         }
         None => (width, height),
     }
+}
+
+pub fn clamp_island_size(clamp: &IslandClamp, scale: f64, width: i32, height: i32) -> (i32, i32) {
+    clamp_island_size_for_edge(clamp, scale, width, height, None)
 }
 
 const SUBCLASS_ID: usize = 0x534e_4950; // "SNIP"
@@ -224,8 +235,8 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             if msg == WM_SIZING && kind == KIND_ISLAND {
                 let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0;
                 let clamp = *ISLAND_CLAMP.lock();
-                let (w, h) = clamp_island_size(&clamp, scale, rect.right - rect.left, rect.bottom - rect.top);
                 let edge = wparam.0 as u32;
+                let (w, h) = clamp_island_size_for_edge(&clamp, scale, rect.right - rect.left, rect.bottom - rect.top, Some(edge));
                 if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
                     rect.left = rect.right - w;
                 } else {
@@ -370,17 +381,21 @@ mod tests {
 
     #[test]
     fn island_clamp_never_lets_icons_clip() {
-        let metrics = IslandMetrics { count: 10, cell: 36.0, gap: 4.0, padding: 8.0, extra_height: 0.0 };
+        let metrics = IslandMetrics { count: 12, cell: 36.0, gap: 4.0, padding: 8.0, extra_height: 0.0 };
         let clamp = IslandClamp { metrics: Some(metrics), collapsed: false, orb: 48.0 };
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            for (w, h) in [(40, 40), (200, 60), (412, 52), (90, 300), (1000, 20)] {
-                let (cw, ch) = clamp_island_size(&clamp, scale, w, h);
-                assert!(cw >= w && ch >= h, "the clamp only grows");
-                assert!(metrics.capacity(cw as f64 / scale, ch as f64 / scale) >= 10, "{cw}x{ch} at {scale} must hold all icons");
+            for (w, h) in [(40, 40), (200, 60), (492, 52), (90, 300), (1000, 20)] {
+                for edge in [None, Some(WMSZ_RIGHT), Some(WMSZ_BOTTOM)] {
+                    let (cw, ch) = clamp_island_size_for_edge(&clamp, scale, w, h, edge);
+                    assert!(metrics.capacity(cw as f64 / scale, ch as f64 / scale) >= 12, "{cw}x{ch} at {scale} must hold all icons");
+                }
             }
-            // A size that already fits is left alone.
-            let fits = ((412.0 * scale) as i32 + 1, (52.0 * scale) as i32 + 1);
-            assert_eq!(clamp_island_size(&clamp, scale, fits.0, fits.1), fits);
+            // Dragging wider from mushed square (172x132) contracts height back to 1 row (492x52).
+            let (hw, hh) = clamp_island_size_for_edge(&clamp, scale, (492.0 * scale) as i32, (132.0 * scale) as i32, Some(WMSZ_RIGHT));
+            assert_eq!((hw, hh), ((492.0 * scale).ceil() as i32, (52.0 * scale).ceil() as i32));
+            // Dragging taller from mushed square (172x132) slims width to 1 column (52x492).
+            let (vw, vh) = clamp_island_size_for_edge(&clamp, scale, (172.0 * scale) as i32, (492.0 * scale) as i32, Some(WMSZ_BOTTOM));
+            assert_eq!((vw, vh), ((52.0 * scale).ceil() as i32, (492.0 * scale).ceil() as i32));
         }
         let orb = IslandClamp { metrics: Some(metrics), collapsed: true, orb: 48.0 };
         assert_eq!(clamp_island_size(&orb, 1.5, 500, 500), (72, 72));

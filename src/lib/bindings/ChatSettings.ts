@@ -5,4 +5,12 @@ export type ChatSettings = { startAnswersHidden: boolean,
 /**
  * 0.4 ..= 1.0
  */
-panelOpacity: number, defaultSize: PanelSize, };
+panelOpacity: number, defaultSize: PanelSize, 
+/**
+ * Open the chat panel/workspace automatically when a new Window is created.
+ */
+openOnWindowCreate: boolean, 
+/**
+ * Use the centralized tabbed workspace window instead of separate panels per Window.
+ */
+useHarness: boolean, };

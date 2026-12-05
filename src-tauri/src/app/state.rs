@@ -58,6 +58,7 @@ pub struct AiWindow {
     pub provider: ProviderId,
     pub model: String,
     pub send_to: SendTo,
+    pub save_dir: Option<String>,
     pub unread: bool,
     pub panel_open: bool,
     pub near: bool,
@@ -66,6 +67,8 @@ pub struct AiWindow {
     /// Plan A: context typed while the first answer was still streaming, keyed to that answer.
     pub queued_context: Option<(i64, String)>,
     pub last_active: Instant,
+    /// Last time click-to-capture triggered on this Window, for cooldown enforcement.
+    pub last_click_capture: Option<Instant>,
 }
 
 pub struct RecordingRun {
@@ -265,6 +268,7 @@ impl Core {
             provider: w.provider,
             model: w.model.clone(),
             send_to: w.send_to,
+            save_dir: w.save_dir.clone(),
             recording_remaining_ms: w.recording.as_ref().map(|r| r.remaining_ms),
             recording_total_ms: w.recording.as_ref().map(|r| r.total_ms),
             panel_open: w.panel_open,

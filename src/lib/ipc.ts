@@ -37,6 +37,7 @@ export interface SnipaEvents {
   'snipa://dialog': DialogRequest;
   'snipa://panel': PanelState;
   'snipa://history': null;
+  'snipa://harness-tab': number;
 }
 
 /** Subscribe to a backend event. Returns an unsubscribe function (safe to call before it resolves). */
@@ -78,6 +79,8 @@ export const api = {
   providerStatuses: () => call<ProviderStatus[]>('provider_statuses'),
   /** One-token round trip. Resolves with a short human message, rejects with `IpcError`. */
   testProvider: (id: ProviderId) => call<string>('test_provider', { id }),
+  /** Fetch model IDs from the configured OpenAI-compatible `/models` endpoint. */
+  listOpenaiModels: () => call<string[]>('list_openai_models'),
 
   // ── Hotkeys ─────────────────────────────────────────────────────────────────────────────
   hotkeyStatuses: () => call<HotkeyStatus[]>('hotkey_statuses'),
@@ -110,7 +113,7 @@ export const api = {
   // ── AI Windows ──────────────────────────────────────────────────────────────────────────
   listWindows: () => call<AiWindowInfo[]>('list_windows'),
   captureWindow: (id: number) => call<void>('capture_window', { id }),
-  closeWindow: (id: number) => call<void>('close_window', { id }),
+  closeWindow: (id: number, force?: boolean) => call<void>('close_window', { id, force }),
   patchWindow: (id: number, patch: WindowPatch) => call<AiWindowInfo>('patch_window', { id, patch }),
   /** Start a timed recording. Shows the hardware-permission dialog first if never answered. */
   recordWindow: (id: number, durationS?: number) => call<void>('record_window', { id, durationS }),
@@ -128,13 +131,15 @@ export const api = {
 
   // ── Agent Chat Panel ────────────────────────────────────────────────────────────────────
   getThread: (threadId: number) => call<Thread>('get_thread', { threadId }),
-  sendFollowup: (threadId: number, text: string, model?: ModelChoice) => call<void>('send_followup', { threadId, text, model }),
+  sendFollowup: (threadId: number, text: string, model?: ModelChoice, parentTurnId?: number | null, attachments?: string[]) =>
+    call<void>('send_followup', { threadId, text, model, parentTurnId: parentTurnId ?? null, attachments }),
   stopGeneration: (threadId: number) => call<void>('stop_generation', { threadId }),
   /** Re-run a failed or cancelled answer turn with the same input. */
   retryTurn: (turnId: number) => call<void>('retry_turn', { turnId }),
   /** New Thread / Clear Context for a live Window. Resolves with the new thread id. */
   newThread: (windowId: number) => call<number>('new_thread', { windowId }),
   openPanel: (windowId: number) => call<void>('open_panel', { windowId }),
+  openHarness: (focusWindowId?: number) => call<void>('open_harness', { focusWindowId: focusWindowId ?? null }),
   /** Open a saved thread from History in its own panel. */
   openThread: (threadId: number) => call<void>('open_thread', { threadId }),
   /** `label` is the calling window's label. Tiny / Mid / Full snap; Free keeps the dragged size. */
@@ -198,6 +203,10 @@ export const api = {
   mcpInfo: () => call<McpInfo>('mcp_info'),
   /** Pick a folder with the native dialog. Resolves with null if cancelled. */
   pickFolder: (title: string) => call<string | null>('pick_folder', { title }),
+  /** Pick one or more files with the native dialog. */
+  pickFiles: (title: string) => call<string[]>('pick_files', { title }),
+  /** Open a local folder in File Explorer. */
+  openFolder: (path: string) => call<void>('open_folder', { path }),
   /** Pick (or name) a Markdown file with the native dialog. */
   pickMarkdownFile: (title: string) => call<string | null>('pick_markdown_file', { title }),
 } as const;

@@ -93,6 +93,19 @@ pub async fn test_provider(core: Core<'_>, id: ProviderId) -> IpcResult<String> 
     })
 }
 
+#[tauri::command]
+pub async fn list_openai_models(core: Core<'_>) -> IpcResult<Vec<String>> {
+    let settings = core.settings.get();
+    core.router.list_openai_models(&settings.providers, &settings.privacy).await.map_err(|e| {
+        let code = match e {
+            crate::inference::ProviderError::MissingKey => "no_api_key",
+            crate::inference::ProviderError::LocalOnly => "local_only",
+            _ => "provider",
+        };
+        IpcError::new(code, e.to_string())
+    })
+}
+
 // ── Hotkeys ─────────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -211,8 +224,13 @@ pub async fn capture_window(core: Core<'_>, id: u8) -> IpcResult<()> {
 }
 
 #[tauri::command]
-pub async fn close_window(core: Core<'_>, id: u8) -> IpcResult<()> {
-    sessions::close_window(&core, id)
+pub async fn close_window(core: Core<'_>, id: u8, force: Option<bool>) -> IpcResult<()> {
+    if force.unwrap_or(false) {
+        sessions::close_window(&core, id)
+    } else {
+        let _ = sessions::request_close_window(&core, id).await?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -265,8 +283,15 @@ pub async fn get_thread(core: Core<'_>, thread_id: i64) -> IpcResult<Thread> {
 }
 
 #[tauri::command]
-pub async fn send_followup(core: Core<'_>, thread_id: i64, text: String, model: Option<ModelChoice>) -> IpcResult<()> {
-    sessions::send_followup(&core, thread_id, &text, model)
+pub async fn send_followup(
+    core: Core<'_>,
+    thread_id: i64,
+    text: String,
+    model: Option<ModelChoice>,
+    parent_turn_id: Option<i64>,
+    attachments: Option<Vec<String>>,
+) -> IpcResult<()> {
+    sessions::send_followup(&core, thread_id, &text, model, parent_turn_id, attachments)
 }
 
 #[tauri::command]
@@ -288,6 +313,11 @@ pub async fn new_thread(core: Core<'_>, window_id: u8) -> IpcResult<i64> {
 #[tauri::command]
 pub async fn open_panel(core: Core<'_>, window_id: u8) -> IpcResult<()> {
     sessions::open_panel(&core, window_id)
+}
+
+#[tauri::command]
+pub async fn open_harness(core: Core<'_>, focus_window_id: Option<u8>) -> IpcResult<()> {
+    sessions::open_harness(&core, focus_window_id)
 }
 
 #[tauri::command]
@@ -314,7 +344,7 @@ pub async fn get_panel_state(core: Core<'_>, label: String) -> IpcResult<PanelSt
 
 #[tauri::command]
 pub async fn close_panel(core: Core<'_>, label: String) -> IpcResult<()> {
-    if !label.starts_with("chat-") {
+    if !label.starts_with("chat-") && label != webviews::HARNESS {
         return Err(IpcError::new("invalid", "not a chat panel"));
     }
     sessions::close_panel(&core, &label);
@@ -335,8 +365,18 @@ pub async fn send_to(core: Core<'_>, turn_id: i64, target: SendTo) -> IpcResult<
 #[tauri::command]
 pub async fn export_thread(core: Core<'_>, thread_id: i64) -> IpcResult<String> {
     let thread = core.db.get_thread(thread_id)?.ok_or_else(|| IpcError::not_found("thread"))?;
+    let window_dir = core.windows.lock().values().find(|w| w.thread_id == thread_id).and_then(|w| w.save_dir.clone());
     let configured = core.settings.get().send_to_config.file_dir;
-    let dir = if configured.trim().is_empty() { crate::storage::paths::Paths::default_export_dir() } else { configured.trim().into() };
+    let dir = window_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            if configured.trim().is_empty() {
+                crate::storage::paths::Paths::default_export_dir()
+            } else {
+                configured.trim().into()
+            }
+        });
     let path = blocking(move || crate::mcp::export::thread_to_markdown(&thread, &dir)).await?.map_err(|e| IpcError::new("io", format!("{e:#}")))?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -556,6 +596,33 @@ pub async fn pick_folder(core: Core<'_>, window: WebviewWindow, title: String) -
 }
 
 #[tauri::command]
+pub async fn pick_files(core: Core<'_>, window: WebviewWindow, title: String) -> IpcResult<Vec<String>> {
+    let app = core.app.clone();
+    blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(title)
+            .set_parent(&window)
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_folder(path: String) -> IpcResult<()> {
+    let p = std::path::PathBuf::from(path.trim());
+    if !p.exists() {
+        return Err(IpcError::not_found("folder"));
+    }
+    winutil::open_path(&p).map_err(|e| IpcError::new("io", e.to_string()))
+}
+
+#[tauri::command]
 pub async fn pick_markdown_file(core: Core<'_>, window: WebviewWindow, title: String) -> IpcResult<Option<String>> {
     let app = core.app.clone();
     blocking(move || {
@@ -589,6 +656,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         has_secret,
         provider_statuses,
         test_provider,
+        list_openai_models,
         hotkey_statuses,
         probe_hotkey,
         rebind_hotkey,
@@ -617,6 +685,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         retry_turn,
         new_thread,
         open_panel,
+        open_harness,
         open_thread,
         set_panel_size,
         set_panel_collapsed,
@@ -655,6 +724,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         dialog_respond,
         mcp_info,
         pick_folder,
+        pick_files,
+        open_folder,
         pick_markdown_file,
     ]
 }

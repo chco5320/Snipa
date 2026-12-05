@@ -693,6 +693,7 @@ mod tests {
             status: TurnStatus::Done,
             error: None,
             model: (role == Role::Assistant).then(|| "gemini-flash".to_string()),
+            parent_turn_id: None,
             created_at: stamp_ms() + id * 60_000,
         }
     }

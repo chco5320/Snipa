@@ -47,7 +47,10 @@
   width: var(--cell); height: var(--cell);
   display: flex; flex-wrap: wrap; align-content: center; justify-content: center;
   gap: 3px; padding-inline: 8.5px;
+  border-radius: var(--radius);
+  cursor: pointer;
 }
+.island-status:hover { background: var(--tone-1); }
 .island-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot); }
 .island-dot[data-status='generating'] { animation: island-pulse 0.9s var(--ease-in-out) infinite alternate; }
 .island-dot[data-status='recording'] { background: var(--warn); }

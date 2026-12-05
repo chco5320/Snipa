@@ -5,4 +5,8 @@ import type { SendTo } from "./SendTo";
 /**
  * Per-Window overrides set from the chat panel or Settings. `None` leaves a field unchanged.
  */
-export type WindowPatch = { color: string | null, protocol: string | null, provider: ProviderId | null, model: string | null, sendTo: SendTo | null, };
+export type WindowPatch = { color: string | null, protocol: string | null, provider: ProviderId | null, model: string | null, sendTo: SendTo | null, 
+/**
+ * `Some("")` clears the folder; `Some(path)` sets it; `None` leaves it unchanged.
+ */
+saveDir: string | null, };

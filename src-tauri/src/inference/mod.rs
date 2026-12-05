@@ -378,6 +378,23 @@ impl Router {
         let Ok(client) = http::client_for(&url) else { return };
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.head(&url).send()).await;
     }
+
+    /// Fetch available model IDs from the configured OpenAI-compatible `/models` endpoint.
+    pub async fn list_openai_models(
+        &self,
+        settings: &ProvidersSettings,
+        privacy: &PrivacySettings,
+    ) -> Result<Vec<String>, ProviderError> {
+        match self.plan(ProviderId::OpenaiCompat, settings, privacy).map_err(Blocked::into_error)? {
+            Plan::OpenAi { base_url, key } => {
+                match tokio::time::timeout(TEST_TIMEOUT_API, openai_compat::list_models(&base_url, key)).await {
+                    Ok(res) => res,
+                    Err(_) => Err(ProviderError::Network(format!("no answer within {} s", TEST_TIMEOUT_API.as_secs()))),
+                }
+            }
+            _ => Err(ProviderError::Other("OpenAI-compatible provider is not configured".into())),
+        }
+    }
 }
 
 /// PRD §7.2 Sliding Vision Window. Keeps media on the latest media-bearing user turn plus the

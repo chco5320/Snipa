@@ -23,6 +23,10 @@ hotkey: string, status: WindowStatus,
  */
 unread: boolean, threadId: number, protocol: string, provider: ProviderId, model: string, sendTo: SendTo, 
 /**
+ * Optional folder attached to this Window for auto-saving captures and workspace context.
+ */
+saveDir: string | null, 
+/**
  * Remaining / total recording time in ms while `status` is `Recording`.
  */
 recordingRemainingMs: number | null, recordingTotalMs: number | null, panelOpen: boolean, };
