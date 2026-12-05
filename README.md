@@ -9,7 +9,7 @@ with a markup editor, local OCR, redaction and pinning, and no AI in the path un
 
 **[⬇ Download Snipa for Windows (.exe installer)](https://github.com/chco5320/Snipa/releases/latest)**
 
-> Status: `0.1.0`. Built and verified on Windows 11 (x64).
+> Status: `0.1.1`. Built and verified on Windows 11 (x64).
 
 ## What it does
 
