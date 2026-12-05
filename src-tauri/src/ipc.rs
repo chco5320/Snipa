@@ -45,6 +45,8 @@ pub const EVT_PANEL: &str = "snipa://panel";
 pub const EVT_HISTORY: &str = "snipa://history";
 /// Payload: `u8` (Window id). Focus this Window's tab in the centralized harness.
 pub const EVT_HARNESS_TAB: &str = "snipa://harness-tab";
+/// Payload: [`UpdateProgress`].
+pub const EVT_UPDATE: &str = "snipa://update";
 
 // ---------------------------------------------------------------------------------------------
 // Geometry
@@ -1184,6 +1186,40 @@ pub struct McpInfo {
     pub token: Option<String>,
     /// Command line for stdio-only MCP clients.
     pub stdio_command: String,
+}
+
+/// What GitHub says about the newest published Snipa release (see `app/updater.rs`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UpdateInfo {
+    /// The running version.
+    pub current: String,
+    /// The newest release's version, without a leading `v`.
+    pub latest: String,
+    /// True when `latest` is newer than `current`.
+    pub available: bool,
+    /// True when the release carries a Windows installer the app can run itself.
+    pub installable: bool,
+    /// Release notes (Markdown), trimmed to a sensible length.
+    pub notes: String,
+    /// The release page on GitHub.
+    pub release_url: String,
+    /// Installer size in bytes (0 when there is none).
+    #[ts(type = "number")]
+    pub size: u64,
+}
+
+/// Where an in-app update is: `downloading`, `verifying`, `installing`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UpdateProgress {
+    pub stage: String,
+    #[ts(type = "number")]
+    pub downloaded: u64,
+    #[ts(type = "number")]
+    pub total: u64,
 }
 
 /// Explicit model choice for a follow-up (switch models mid-thread).

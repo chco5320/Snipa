@@ -5,7 +5,7 @@ use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use super::state::CoreRef;
-use super::{classic, lifecycle, mcp_host, sessions, webviews, winutil};
+use super::{classic, lifecycle, mcp_host, sessions, updater, webviews, winutil};
 use crate::ipc::*;
 use crate::win32::hotkeys;
 
@@ -391,6 +391,18 @@ pub async fn open_url(url: String) -> IpcResult<()> {
     winutil::open_url(&url).map_err(|e| IpcError::new("invalid", e.to_string()))
 }
 
+/// Ask GitHub for the newest Snipa release and compare it with the running version.
+#[tauri::command]
+pub async fn check_for_update(core: Core<'_>) -> IpcResult<UpdateInfo> {
+    updater::check(&core).await
+}
+
+/// Download the newest installer, verify it, run it, and quit so it can replace the app.
+#[tauri::command]
+pub async fn install_update(core: Core<'_>) -> IpcResult<()> {
+    updater::install(&core).await
+}
+
 /// A text input in a no-activate window was clicked: let that window take the keyboard.
 #[tauri::command]
 pub async fn take_focus(window: WebviewWindow) -> IpcResult<()> {
@@ -696,6 +708,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         export_thread,
         copy_text,
         open_url,
+        check_for_update,
+        install_update,
         take_focus,
         get_snip,
         get_toast,

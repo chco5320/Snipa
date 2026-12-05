@@ -10,6 +10,7 @@
 //! * `mcp_host`  the opt-in MCP server's view of the app
 //! * `tray`      the tray icon
 //! * `e2e`       loopback control endpoint for the end-to-end suite (`SNIPA_E2E=1` only)
+//! * `updater`   GitHub release check and in-app update
 //! * `winutil`   small Win32 helpers
 
 mod classic;
@@ -20,6 +21,7 @@ mod mcp_host;
 mod sessions;
 mod state;
 mod tray;
+mod updater;
 mod webviews;
 mod winutil;
 

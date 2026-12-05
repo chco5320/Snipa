@@ -1,6 +1,6 @@
 [package]
 name = "snipa"
-version = "0.1.0"
+version = "0.1.1"
 description = "AI-native Windows 11 snipping tool with multi-window live regions"
 authors = ["Chase Cowan"]
 license = "PolyForm-Noncommercial-1.0.0"
@@ -41,6 +41,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["native-tl
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11"
 sysinfo = "0.36.1"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"

@@ -261,6 +261,8 @@ const defaults: Record<string, Handler> = {
   pick_files: () => [],
   open_folder: () => undefined,
   open_harness: () => undefined,
+  check_for_update: () => ({ current: '0.1.0-mock', latest: '0.1.0-mock', available: false, installable: false, notes: '', releaseUrl: '', size: 0 }),
+  install_update: () => undefined,
   pick_markdown_file: () => null,
 };
 

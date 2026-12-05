@@ -12,7 +12,7 @@ import type {
   AiWindowInfo, Bootstrap, ClassicMode, DialogRequest, FullscreenOutcome, HistoryItem, HistoryKind,
   HistoryQuery, HotkeyAction, HotkeyStatus, ImageFormat, IslandMetrics, McpInfo, ModelChoice, OcrResult, PanelSize,
   PanelState, ProbeResult, ProtocolInfo, ProviderId, ProviderStatus, QuickContextEvent, RecordingCap,
-  Redaction, SendTo, Settings, Snip, StreamEvent, Thread, ThreadChanged, ToastPayload, WindowPatch,
+  Redaction, SendTo, Settings, Snip, StreamEvent, Thread, ThreadChanged, ToastPayload, UpdateInfo, UpdateProgress, WindowPatch,
 } from './types';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -38,6 +38,7 @@ export interface SnipaEvents {
   'snipa://panel': PanelState;
   'snipa://history': null;
   'snipa://harness-tab': number;
+  'snipa://update': UpdateProgress;
 }
 
 /** Subscribe to a backend event. Returns an unsubscribe function (safe to call before it resolves). */
@@ -156,6 +157,10 @@ export const api = {
   copyText: (text: string) => call<void>('copy_text', { text }),
   /** Open an http(s) link in the default browser. */
   openUrl: (url: string) => call<void>('open_url', { url }),
+  /** Ask GitHub for the newest release and compare it with the running version. */
+  checkForUpdate: () => call<UpdateInfo>('check_for_update'),
+  /** Download, verify and run the newest installer. The app quits and restarts itself. */
+  installUpdate: () => call<void>('install_update'),
 
   // ── Classic snips, editor, toast, pins ──────────────────────────────────────────────────
   getSnip: (snipId: number) => call<Snip>('get_snip', { snipId }),

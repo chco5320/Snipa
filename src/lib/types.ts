@@ -63,6 +63,8 @@ export type { ToastPayload } from './bindings/ToastPayload';
 export type { Turn } from './bindings/Turn';
 export type { TurnKind } from './bindings/TurnKind';
 export type { TurnStatus } from './bindings/TurnStatus';
+export type { UpdateInfo } from './bindings/UpdateInfo';
+export type { UpdateProgress } from './bindings/UpdateProgress';
 export type { VisionSettings } from './bindings/VisionSettings';
 export type { WindowKind } from './bindings/WindowKind';
 export type { WindowPatch } from './bindings/WindowPatch';

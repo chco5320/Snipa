@@ -416,3 +416,48 @@ describe('Settings: About', () => {
     await waitFor(() => expect(callsTo('open_url')).toEqual([{ url: PROJECT_URL }]));
   });
 });
+
+describe('Settings: About updates', () => {
+  const newer = { current: '0.1.0', latest: '0.1.1', available: true, installable: true, notes: 'Mouse side buttons.', releaseUrl: 'https://github.com/chco5320/Snipa/releases/tag/v0.1.1', size: 25 * 1024 * 1024 };
+
+  it('checks when the page opens and says when Snipa is current', async () => {
+    await open('about');
+    expect(await screen.findByText('Up to date')).toBeInTheDocument();
+    expect(callsTo('check_for_update')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /^Update to/ })).toBeNull();
+  });
+
+  it('offers the newer release with its notes and installs it on request', async () => {
+    setMockHandler('check_for_update', () => newer);
+    await open('about');
+    expect(await screen.findByText('0.1.1 available')).toBeInTheDocument();
+    expect(screen.getByText('Mouse side buttons.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 0.1.1' }));
+    await waitFor(() => expect(callsTo('install_update')).toHaveLength(1));
+    emitMock('snipa://update', { stage: 'downloading', downloaded: 5 * 1024 * 1024, total: 25 * 1024 * 1024 });
+    expect(await screen.findByText(/Downloading… 5\.0 MB of 25\.0 MB/)).toBeInTheDocument();
+  });
+
+  it('points to the release page when the release has no installer', async () => {
+    setMockHandler('check_for_update', () => ({ ...newer, installable: false, size: 0 }));
+    await open('about');
+    fireEvent.click(await screen.findByRole('button', { name: 'Open release page' }));
+    await waitFor(() => expect(callsTo('open_url')).toEqual([{ url: newer.releaseUrl }]));
+  });
+
+  it('shows a failed check and lets the user retry', async () => {
+    setMockHandler('check_for_update', () => { throw { code: 'io', message: 'Could not reach GitHub: offline' }; });
+    await open('about');
+    expect(await screen.findByText('Could not reach GitHub: offline')).toBeInTheDocument();
+    setMockHandler('check_for_update', () => mockState.settings && ({ ...newer, available: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+    expect(await screen.findByText('Up to date')).toBeInTheDocument();
+  });
+
+  it('does not contact GitHub in Local only mode', async () => {
+    mockState.settings.privacy.localOnly = true;
+    await open('about');
+    expect(callsTo('check_for_update')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Check for updates' })).toBeDisabled();
+  });
+});
