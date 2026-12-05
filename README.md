@@ -202,7 +202,7 @@ recording, inference, storage) and a React 19 UI in WebView2 windows.
 
 Copyright (C) 2026 **Chase Cowan**.
 
-Snipa is licensed under the **[GNU General Public License v3.0 (GPL-3.0-only)](LICENSE)**.
-All forks, redistributions, and derivative works must remain open-source under GPL-3.0, include
-a copy of the [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) files, and preserve original author
-attribution to Chase Cowan.
+Snipa is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**. It is
+source-available, not OSI open source: you may use, copy, modify, and share it for noncommercial
+purposes, but commercial use requires a separate written license from Chase Cowan. Keep the
+[`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) files with any copy you share.
