@@ -81,7 +81,7 @@ describe('Chat thread', () => {
 
   it('tells the user how to capture when the Window has none yet', async () => {
     await openLive([]);
-    expect(screen.getByText('Press the camera on Window 1 or Ctrl+Alt+1 to capture.')).toBeInTheDocument();
+    expect(screen.getByText(/press the camera on Window 1 \(Ctrl\+Alt\+1\) to capture\./i)).toBeInTheDocument();
   });
 
   it('marks the Window read on open', async () => {
@@ -323,7 +323,7 @@ describe('Composer', () => {
     expect(callsTo('send_followup')).toHaveLength(0);
     expect(button('Send')).toBeEnabled();
     await user.keyboard('{Enter}');
-    expect(callsTo('send_followup')).toEqual([{ threadId: 1, text: 'first line\nsecond line', model: undefined }]);
+    expect(callsTo('send_followup')).toEqual([{ threadId: 1, text: 'first line\nsecond line', model: undefined, parentTurnId: null, attachments: undefined }]);
     await waitFor(() => expect(composer()).toHaveValue(''));
   });
 
@@ -332,7 +332,7 @@ describe('Composer', () => {
     await openLive([capture(1), answer(2, 'Done.')]);
     await user.type(composer(), 'and then?');
     await user.click(button('Send'));
-    expect(callsTo('send_followup')).toEqual([{ threadId: 1, text: 'and then?', model: undefined }]);
+    expect(callsTo('send_followup')).toEqual([{ threadId: 1, text: 'and then?', model: undefined, parentTurnId: null, attachments: undefined }]);
   });
 
   it('gives the text back and says why when the send is refused', async () => {
@@ -434,12 +434,12 @@ describe('Header', () => {
     within(claude).getAllByRole('menuitemradio').forEach((item) => expect(item).toBeDisabled());
 
     fireEvent.click(within(gemini).getByRole('menuitemradio', { name: /gemini-flash-latest/ }));
-    expect(callsTo('patch_window')).toEqual([{ id: 1, patch: { color: null, protocol: null, provider: 'gemini', model: 'gemini-flash-latest', sendTo: null } }]);
+    expect(callsTo('patch_window')).toEqual([{ id: 1, patch: { color: null, protocol: null, provider: 'gemini', model: 'gemini-flash-latest', sendTo: null, saveDir: null } }]);
     expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull();
 
     fireEvent.click(button('Choose model'));
     await user.type(await screen.findByLabelText('Custom model id'), 'gemini-experimental{Enter}');
-    expect(callsTo('patch_window').at(-1)).toEqual({ id: 1, patch: { color: null, protocol: null, provider: 'gemini', model: 'gemini-experimental', sendTo: null } });
+    expect(callsTo('patch_window').at(-1)).toEqual({ id: 1, patch: { color: null, protocol: null, provider: 'gemini', model: 'gemini-experimental', sendTo: null, saveDir: null } });
   });
 
   it('shows the slower start note on the CLI bridge', async () => {
@@ -462,7 +462,7 @@ describe('Header', () => {
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /gemini-flash-latest/ }));
     expect(callsTo('patch_window')).toHaveLength(0);
     await user.type(composer(), 'go deeper{Enter}');
-    expect(callsTo('send_followup')).toEqual([{ threadId: 7, text: 'go deeper', model: { provider: 'gemini', model: 'gemini-flash-latest' } }]);
+    expect(callsTo('send_followup')).toEqual([{ threadId: 7, text: 'go deeper', model: { provider: 'gemini', model: 'gemini-flash-latest' }, parentTurnId: null, attachments: undefined }]);
   });
 
   it('the protocol picker patches the live Window and follows protocol changes', async () => {
@@ -473,7 +473,7 @@ describe('Header', () => {
     act(() => emitMock('snipa://protocols', [...mockState.protocols, { name: 'my-notes', title: 'My notes', builtin: false, modifiedAt: 1 }]));
     expect(within(menu).getByRole('menuitemradio', { name: 'My notes' })).toBeInTheDocument();
     fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Explain' }));
-    expect(callsTo('patch_window')).toEqual([{ id: 1, patch: { color: null, protocol: 'explain', provider: null, model: null, sendTo: null } }]);
+    expect(callsTo('patch_window')).toEqual([{ id: 1, patch: { color: null, protocol: 'explain', provider: null, model: null, sendTo: null, saveDir: null } }]);
   });
 
   it('the send menu copies, sends and exports the latest answer', async () => {

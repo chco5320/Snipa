@@ -43,6 +43,8 @@ pub const EVT_DIALOG: &str = "snipa://dialog";
 pub const EVT_PANEL: &str = "snipa://panel";
 /// Payload: none. History rows changed; re-run the current query.
 pub const EVT_HISTORY: &str = "snipa://history";
+/// Payload: `u8` (Window id). Focus this Window's tab in the centralized harness.
+pub const EVT_HARNESS_TAB: &str = "snipa://harness-tab";
 
 // ---------------------------------------------------------------------------------------------
 // Geometry
@@ -247,11 +249,13 @@ pub struct WindowPreset {
     pub provider: Option<ProviderId>,
     pub model: Option<String>,
     pub send_to: Option<SendTo>,
+    /// Optional folder where captures for this Window are automatically saved.
+    pub save_dir: Option<String>,
 }
 
 impl Default for WindowPreset {
     fn default() -> Self {
-        Self { color: DEFAULT_PALETTE[0].into(), protocol: None, provider: None, model: None, send_to: None }
+        Self { color: DEFAULT_PALETTE[0].into(), protocol: None, provider: None, model: None, send_to: None, save_dir: None }
     }
 }
 
@@ -515,11 +519,21 @@ pub struct ChatSettings {
     /// 0.4 ..= 1.0
     pub panel_opacity: f32,
     pub default_size: PanelSize,
+    /// Open the chat panel/workspace automatically when a new Window is created.
+    pub open_on_window_create: bool,
+    /// Use the centralized tabbed workspace window instead of separate panels per Window.
+    pub use_harness: bool,
 }
 
 impl Default for ChatSettings {
     fn default() -> Self {
-        Self { start_answers_hidden: false, panel_opacity: 1.0, default_size: PanelSize::Mid }
+        Self {
+            start_answers_hidden: false,
+            panel_opacity: 1.0,
+            default_size: PanelSize::Mid,
+            open_on_window_create: true,
+            use_harness: true,
+        }
     }
 }
 
@@ -604,8 +618,10 @@ pub struct Settings {
     pub hotkeys: HotkeyMap,
     pub quick_context: QuickContextSettings,
     pub delivery: DeliveryMode,
-    /// Island toggle (PRD §5.3): interior clicks capture instead of passing through. Off by default.
+    /// Island toggle: interior clicks capture instead of passing through. Off by default.
     pub click_to_capture: bool,
+    /// Cooldown in seconds between click-to-capture triggers on the same Window (0..=30, default 5).
+    pub click_to_capture_cooldown_s: f32,
     pub providers: ProvidersSettings,
     pub vision: VisionSettings,
     pub recording: RecordingSettings,
@@ -638,6 +654,7 @@ impl Default for Settings {
             quick_context: QuickContextSettings::default(),
             delivery: DeliveryMode::AutoPopup,
             click_to_capture: false,
+            click_to_capture_cooldown_s: 5.0,
             providers: ProvidersSettings::default(),
             vision: VisionSettings::default(),
             recording: RecordingSettings::default(),
@@ -663,6 +680,7 @@ impl Settings {
         self.border_opacity = self.border_opacity.clamp(0.40, 1.0);
         self.chat.panel_opacity = self.chat.panel_opacity.clamp(0.4, 1.0);
         self.quick_context.seconds = self.quick_context.seconds.clamp(2.0, 15.0);
+        self.click_to_capture_cooldown_s = self.click_to_capture_cooldown_s.clamp(0.0, 30.0);
         self.vision.recent_images = self.vision.recent_images.clamp(0, 8);
         self.vision.native_max_edge = self.vision.native_max_edge.clamp(256, 4096);
         self.vision.downscale_max_edge = self.vision.downscale_max_edge.clamp(self.vision.native_max_edge, 8192);
@@ -761,6 +779,8 @@ pub struct AiWindowInfo {
     pub provider: ProviderId,
     pub model: String,
     pub send_to: SendTo,
+    /// Optional folder attached to this Window for auto-saving captures and workspace context.
+    pub save_dir: Option<String>,
     /// Remaining / total recording time in ms while `status` is `Recording`.
     pub recording_remaining_ms: Option<u32>,
     pub recording_total_ms: Option<u32>,
@@ -777,6 +797,8 @@ pub struct WindowPatch {
     pub provider: Option<ProviderId>,
     pub model: Option<String>,
     pub send_to: Option<SendTo>,
+    /// `Some("")` clears the folder; `Some(path)` sets it; `None` leaves it unchanged.
+    pub save_dir: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -861,6 +883,9 @@ pub struct Turn {
     pub error: Option<String>,
     /// Model that produced an `Answer` turn.
     pub model: Option<String>,
+    /// Optional parent capture turn id when this follow-up is linked to a specific snip.
+    #[ts(type = "number | null")]
+    pub parent_turn_id: Option<i64>,
     #[ts(type = "number")]
     pub created_at: i64,
 }
@@ -1088,6 +1113,8 @@ pub struct ProviderStatus {
 pub enum DialogKind {
     /// "Are you sure you want to enter Full Screen? Your current windows will not be saved."
     FullscreenConfirm,
+    /// Closing a Window while its chat panel is open.
+    CloseWindowConfirm,
     /// PRD §6.2 hardware-check permission prompt.
     HardwarePermission,
     /// An external MCP agent asked for a capture.
@@ -1186,10 +1213,12 @@ pub struct IslandMetrics {
 }
 
 impl IslandMetrics {
+    fn fit_axis(&self, length: f64) -> u32 {
+        (((length - 2.0 * self.padding + self.gap) / (self.cell + self.gap)) + 1e-6).floor().max(0.0) as u32
+    }
     /// How many icons fit in a window of this size.
     pub fn capacity(&self, width: f64, height: f64) -> u32 {
-        let fit = |len: f64| (((len - 2.0 * self.padding + self.gap) / (self.cell + self.gap)) + 1e-6).floor().max(0.0) as u32;
-        fit(width) * fit(height - self.extra_height)
+        self.fit_axis(width) * self.fit_axis(height - self.extra_height)
     }
     /// Size of the smallest grid with `columns` columns that holds every icon.
     pub fn size_for_columns(&self, columns: u32) -> (f64, f64) {
@@ -1202,15 +1231,45 @@ impl IslandMetrics {
     pub fn natural_size(&self) -> (f64, f64) {
         self.size_for_columns(self.count)
     }
-    /// Smallest valid size closest to the proposed one: keeps the proposed column count when it
-    /// fits and grows the height (or width) just enough to hold every icon.
-    pub fn clamp(&self, width: f64, height: f64) -> (f64, f64) {
-        if self.capacity(width, height) >= self.count {
-            return (width, height);
+    /// Snap a proposed resize to a tight, zero-void-space grid based on which edge is dragged:
+    /// - Horizontal drag (`horizontal = Some(true)`): proposed width selects columns; height tightens to fit.
+    /// - Vertical drag (`horizontal = Some(false)`): proposed height selects rows; width slims to fit.
+    /// - Corner / general (`horizontal = None`): picks the tight non-redundant grid closest to the proposed rectangle.
+    pub fn snap_for_resize(&self, width: f64, height: f64, horizontal: Option<bool>) -> (f64, f64) {
+        let count = self.count.max(1);
+        match horizontal {
+            Some(true) => {
+                let cols = self.fit_axis(width).clamp(1, count);
+                let rows = count.div_ceil(cols);
+                let tight_cols = count.div_ceil(rows);
+                self.size_for_columns(tight_cols)
+            }
+            Some(false) => {
+                let rows = self.fit_axis(height - self.extra_height).clamp(1, count);
+                let cols = count.div_ceil(rows);
+                self.size_for_columns(cols)
+            }
+            None => {
+                let mut best = self.size_for_columns(count);
+                let mut best_dist = f64::INFINITY;
+                for rows in 1..=count {
+                    let cols = count.div_ceil(rows);
+                    let candidate = self.size_for_columns(cols);
+                    let dw = candidate.0 - width;
+                    let dh = candidate.1 - height;
+                    let dist = dw * dw + dh * dh;
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best = candidate;
+                    }
+                }
+                best
+            }
         }
-        let fit_cols = (((width - 2.0 * self.padding + self.gap) / (self.cell + self.gap)) + 1e-6).floor().max(1.0) as u32;
-        let (min_w, min_h) = self.size_for_columns(fit_cols);
-        (width.max(min_w), height.max(min_h))
+    }
+    /// Smallest tight valid grid closest to the proposed size (never leaves voided space or clips).
+    pub fn clamp(&self, width: f64, height: f64) -> (f64, f64) {
+        self.snap_for_resize(width, height, None)
     }
 }
 
@@ -1251,17 +1310,24 @@ mod tests {
 
     #[test]
     fn island_metrics_clamp_before_icons_clip() {
-        let m = IslandMetrics { count: 10, cell: 36.0, gap: 4.0, padding: 8.0, extra_height: 0.0 };
-        assert_eq!(m.natural_size(), (10.0 * 36.0 + 9.0 * 4.0 + 16.0, 52.0));
-        assert_eq!(m.capacity(412.0, 52.0), 10);
-        assert_eq!(m.capacity(411.0, 52.0), 9);
-        // Too small in both directions: grows until all ten icons fit again.
+        let m = IslandMetrics { count: 12, cell: 36.0, gap: 4.0, padding: 8.0, extra_height: 0.0 };
+        assert_eq!(m.natural_size(), (12.0 * 36.0 + 11.0 * 4.0 + 16.0, 52.0));
+        assert_eq!(m.capacity(492.0, 52.0), 12);
+        assert_eq!(m.capacity(491.0, 52.0), 11);
+        // Too small in both directions: snaps to a valid tight grid holding all icons.
         let (w, h) = m.clamp(100.0, 52.0);
-        assert!(m.capacity(w, h) >= 10, "clamped size {w}x{h} must hold all icons");
+        assert!(m.capacity(w, h) >= 12, "clamped size {w}x{h} must hold all icons");
         // One column is the vertical compact orientation.
-        assert_eq!(m.size_for_columns(1), (52.0, 10.0 * 36.0 + 9.0 * 4.0 + 16.0));
-        // A valid size is left alone.
-        assert_eq!(m.clamp(500.0, 60.0), (500.0, 60.0));
+        assert_eq!(m.size_for_columns(1), (52.0, 12.0 * 36.0 + 11.0 * 4.0 + 16.0));
+        // Mushed square (4x3 = 172x132) dragged wider horizontally contracts height back to lean 1-row (492x52).
+        assert_eq!(m.snap_for_resize(492.0, 132.0, Some(true)), (492.0, 52.0));
+        // Mushed square (172x132) dragged taller vertically slims width to 1-column vertical (52x492).
+        assert_eq!(m.snap_for_resize(172.0, 492.0, Some(false)), (52.0, 492.0));
+        // Mushed square (172x132) dragged vertically to 6 rows slims width to 2 columns (92x252).
+        assert_eq!(m.snap_for_resize(172.0, 252.0, Some(false)), (92.0, 252.0));
+        // Corner drag wide snaps to lean horizontal; corner drag tall snaps to lean vertical.
+        assert_eq!(m.snap_for_resize(500.0, 132.0, None), (492.0, 52.0));
+        assert_eq!(m.snap_for_resize(172.0, 500.0, None), (52.0, 492.0));
     }
 
     #[test]

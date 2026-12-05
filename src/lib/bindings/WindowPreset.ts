@@ -10,4 +10,8 @@ export type WindowPreset = {
 /**
  * `#rrggbb`
  */
-color: string, protocol: string | null, provider: ProviderId | null, model: string | null, sendTo: SendTo | null, };
+color: string, protocol: string | null, provider: ProviderId | null, model: string | null, sendTo: SendTo | null, 
+/**
+ * Optional folder where captures for this Window are automatically saved.
+ */
+saveDir: string | null, };

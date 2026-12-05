@@ -1,7 +1,8 @@
-/** One capture card: what the user sent (capture, recording or typed follow-up) and the answer to it. */
-import { memo } from 'react';
+/** One capture card: what the user sent (capture, recording or typed follow-up) and the answer to it,
+ *  plus any snip-linked follow-ups nested in a collapsible dropdown underneath. */
+import { memo, useEffect, useState } from 'react';
 import { useStore } from 'zustand';
-import { Eye, EyeOff, RotateCcw, TextQuote } from 'lucide-react';
+import { ChevronDown, ChevronRight, Eye, EyeOff, Link2, RotateCcw, TextQuote } from 'lucide-react';
 import { mediaUrl } from '../../lib/ipc';
 import type { MediaRef, Turn, TurnStatus } from '../../lib/types';
 import { Button, IconButton, Spinner } from '../../ui/kit';
@@ -70,23 +71,37 @@ function Thumb({ media, label, onEnlarge }: { media: MediaRef; label: string; on
   );
 }
 
-export const CaptureCard = memo(function CaptureCard({ card, chat, hidden, onToggle, onEnlarge, onRetry }: {
+export const CaptureCard = memo(function CaptureCard({ card, chat, hidden, linked, onToggle, onLink, onEnlarge, onRetry }: {
   card: Card;
   chat: ChatStore;
   hidden: boolean;
+  linked?: boolean;
   onToggle: (key: number) => void;
+  onLink?: (card: Card) => void;
   onEnlarge: (media: MediaRef) => void;
   onRetry: (turnId: number) => void;
 }) {
   const user = card.user;
   // A first answer that Quick-Context cancelled before it said anything is not worth a row.
   const answers = card.answers.filter((a, i) => !(a.status === 'cancelled' && !a.text && i < card.answers.length - 1));
-  const kind = user?.kind === 'capture' ? 'Capture' : user?.kind === 'recording' ? 'Recording' : null;
+  const kind = user?.kind === 'capture'
+    ? (card.captureIndex ? `Capture #${card.captureIndex}` : 'Capture')
+    : user?.kind === 'recording'
+      ? (card.captureIndex ? `Recording #${card.captureIndex}` : 'Recording')
+      : null;
+  const canLink = Boolean(onLink && user && (user.kind === 'capture' || user.kind === 'recording'));
+  const replyCount = card.replies.length;
+  const [repliesOpen, setRepliesOpen] = useState(true);
+
+  useEffect(() => {
+    if (replyCount > 0) setRepliesOpen(true);
+  }, [replyCount]);
 
   return (
-    <article className="card" data-kind={user?.kind ?? 'answer'} data-hidden={hidden}>
+    <article className="card" data-kind={user?.kind ?? 'answer'} data-hidden={hidden} data-linked={linked || undefined}>
       <div className="card__head">
         {user?.kind === 'capture' && user.media[0] && <Thumb media={user.media[0]} label="Enlarge capture" onEnlarge={onEnlarge} />}
+        {user?.kind === 'text' && user.media[0] && <Thumb media={user.media[0]} label="Enlarge attachment" onEnlarge={onEnlarge} />}
         <div className="card__what">
           {user?.text ? <p className="card__context selectable">{user.text}</p> : null}
           {user && (
@@ -96,6 +111,16 @@ export const CaptureCard = memo(function CaptureCard({ card, chat, hidden, onTog
             </p>
           )}
         </div>
+        {canLink && (
+          <IconButton
+            size="sm"
+            tip={linked ? 'Unlink follow-up from this snip' : 'Link follow-up to this snip'}
+            pressed={linked}
+            onClick={() => onLink?.(card)}
+          >
+            <Link2 size={16} strokeWidth={1.75} />
+          </IconButton>
+        )}
         {answers.length > 0 && (
           <IconButton size="sm" tip={hidden ? 'Show answer' : 'Hide answer'} aria-expanded={!hidden} onClick={() => onToggle(card.key)}>
             {hidden ? <EyeOff size={16} strokeWidth={1.75} /> : <Eye size={16} strokeWidth={1.75} />}
@@ -120,6 +145,42 @@ export const CaptureCard = memo(function CaptureCard({ card, chat, hidden, onTog
       {answers.map((a) => (
         <Answer key={a.id} turn={a} chat={chat} hidden={hidden} onRetry={onRetry} />
       ))}
+      {replyCount > 0 && (
+        <div className="card-replies">
+          <button
+            type="button"
+            className="card-replies__toggle"
+            aria-expanded={repliesOpen}
+            onClick={() => setRepliesOpen((v) => !v)}
+          >
+            {repliesOpen ? <ChevronDown size={14} strokeWidth={1.75} /> : <ChevronRight size={14} strokeWidth={1.75} />}
+            <span>{replyCount} linked follow-up{replyCount === 1 ? '' : 's'}</span>
+          </button>
+          {repliesOpen && (
+            <div className="card-replies__list">
+              {card.replies.map((reply) => (
+                <div key={reply.key} className="card-reply">
+                  {reply.user && (
+                    <div className="card-reply__q">
+                      {reply.user.media[0] && <Thumb media={reply.user.media[0]} label="Enlarge attachment" onEnlarge={onEnlarge} />}
+                      <div className="card__what">
+                        {reply.user.text && <p className="card__context selectable">{reply.user.text}</p>}
+                        <p className="card__meta meta">
+                          <span>Linked follow-up</span>
+                          <time dateTime={new Date(reply.user.createdAt).toISOString()}>{clockTime(reply.user.createdAt)}</time>
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                  {reply.answers.map((a) => (
+                    <Answer key={a.id} turn={a} chat={chat} hidden={hidden} onRetry={onRetry} />
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </article>
   );
 });

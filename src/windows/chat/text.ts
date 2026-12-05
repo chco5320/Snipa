@@ -1,20 +1,52 @@
 /** Pure helpers for the chat panel: thread grouping and the text shapes the panel copies or previews. */
 import type { Turn } from '../../lib/types';
 
-/** One capture card: a user turn (capture, recording or typed follow-up) and its answers. */
+/** One capture card: a user turn (capture, recording or typed follow-up), its answers,
+ *  and any snip-linked follow-up exchanges nested underneath it. */
 export interface Card {
   /** Stable key: the user turn id, or the first answer id for an answer with no user turn. */
   key: number;
   user: Turn | null;
   answers: Turn[];
+  /** 1-based capture number for capture/recording cards (used to label linked follow-ups). */
+  captureIndex?: number;
+  /** Follow-up cards explicitly linked to this capture card via `parentTurnId`. */
+  replies: Card[];
 }
 
 export function groupCards(turns: Turn[]): Card[] {
   const cards: Card[] = [];
+  const byId = new Map<number, Card>();
+  let capIndex = 0;
+
   for (const turn of turns) {
-    if (turn.role === 'user') cards.push({ key: turn.id, user: turn, answers: [] });
-    else if (cards.length) cards[cards.length - 1].answers.push(turn);
-    else cards.push({ key: turn.id, user: null, answers: [turn] });
+    const parent = turn.parentTurnId != null ? byId.get(turn.parentTurnId) : undefined;
+    if (parent) {
+      if (turn.role === 'user') {
+        parent.replies.push({ key: turn.id, user: turn, answers: [], replies: [] });
+      } else if (parent.replies.length) {
+        parent.replies[parent.replies.length - 1].answers.push(turn);
+      } else {
+        parent.replies.push({ key: turn.id, user: null, answers: [turn], replies: [] });
+      }
+      continue;
+    }
+    if (turn.role === 'user') {
+      const isCapture = turn.kind === 'capture' || turn.kind === 'recording';
+      const card: Card = {
+        key: turn.id,
+        user: turn,
+        answers: [],
+        captureIndex: isCapture ? ++capIndex : undefined,
+        replies: [],
+      };
+      cards.push(card);
+      byId.set(turn.id, card);
+    } else if (cards.length) {
+      cards[cards.length - 1].answers.push(turn);
+    } else {
+      cards.push({ key: turn.id, user: null, answers: [turn], replies: [] });
+    }
   }
   return cards;
 }

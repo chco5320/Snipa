@@ -8,6 +8,7 @@ const views = {
   island: lazy(() => import('./windows/IslandBar')),
   'quick-context': lazy(() => import('./windows/QuickContext')),
   chat: lazy(() => import('./windows/AgentChatPanel')),
+  harness: lazy(() => import('./windows/HarnessWindow')),
   dialog: lazy(() => import('./windows/DialogWindow')),
   editor: lazy(() => import('./windows/ClassicEditor')),
   settings: lazy(() => import('./windows/SettingsModal')),

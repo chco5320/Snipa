@@ -42,6 +42,7 @@ pub struct NewTurn {
     pub clip_path: Option<String>,
     pub status: TurnStatus,
     pub model: Option<String>,
+    pub parent_turn_id: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +103,9 @@ const MIGRATIONS: &[&str] = &[
         created_at INTEGER NOT NULL
      );
      CREATE INDEX snips_by_created ON snips (created_at DESC, id DESC);",
+    // 2: snip-linked follow-up threading.
+    "ALTER TABLE turns ADD COLUMN parent_turn_id INTEGER REFERENCES turns (id) ON DELETE SET NULL;
+     CREATE INDEX turns_by_parent ON turns (parent_turn_id) WHERE parent_turn_id IS NOT NULL;",
 ];
 
 /// The search index is derived data, so it lives outside the migration ladder: it is rebuilt
@@ -171,7 +175,7 @@ const FTS_SCHEMA: &str = "
     INSERT INTO snips_fts (rowid, ocr_text) SELECT id, ocr_text FROM snips WHERE ocr_text IS NOT NULL;
 ";
 
-const TURN_COLUMNS: &str = "id, thread_id, role, kind, text, media, clip_path, status, error, model, created_at";
+const TURN_COLUMNS: &str = "id, thread_id, role, kind, text, media, clip_path, status, error, model, parent_turn_id, created_at";
 const SNIP_COLUMNS: &str = "id, path, width, height, mode, saved_path, ocr_text, created_at";
 
 struct Inner {
@@ -291,8 +295,8 @@ impl Db {
         let n = tx.execute("UPDATE threads SET updated_at = MAX(updated_at, ?2) WHERE id = ?1", params![thread_id, now])?;
         found(n, "thread", thread_id)?;
         tx.execute(
-            "INSERT INTO turns (thread_id, role, kind, text, media, clip_path, status, model, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO turns (thread_id, role, kind, text, media, clip_path, status, model, parent_turn_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 thread_id,
                 enum_text(&turn.role)?,
@@ -302,6 +306,7 @@ impl Db {
                 turn.clip_path,
                 enum_text(&turn.status)?,
                 turn.model,
+                turn.parent_turn_id,
                 now
             ],
         )?;
@@ -676,6 +681,7 @@ struct RawTurn {
     status: String,
     error: Option<String>,
     model: Option<String>,
+    parent_turn_id: Option<i64>,
     created_at: i64,
 }
 
@@ -691,7 +697,8 @@ fn raw_turn(r: &Row<'_>) -> rusqlite::Result<RawTurn> {
         status: r.get(7)?,
         error: r.get(8)?,
         model: r.get(9)?,
-        created_at: r.get(10)?,
+        parent_turn_id: r.get(10)?,
+        created_at: r.get(11)?,
     })
 }
 
@@ -708,6 +715,7 @@ impl RawTurn {
             status: text_enum(&self.status)?,
             error: self.error,
             model: self.model,
+            parent_turn_id: self.parent_turn_id,
             created_at: self.created_at,
         })
     }
@@ -909,6 +917,7 @@ mod tests {
             clip_path: None,
             status: TurnStatus::Done,
             model: None,
+            parent_turn_id: None,
         }
     }
 
@@ -921,6 +930,7 @@ mod tests {
             clip_path: None,
             status,
             model: Some("gemini-test".into()),
+            parent_turn_id: None,
         }
     }
 
@@ -974,6 +984,7 @@ mod tests {
             clip_path: Some("C:\\m\\clip.mp4".into()),
             status: TurnStatus::Done,
             model: None,
+            parent_turn_id: None,
         };
         let cap = db.add_turn(id, capture("what is this?", "C:\\m\\a.png")).unwrap();
         let rec = db.add_turn(id, recording.clone()).unwrap();

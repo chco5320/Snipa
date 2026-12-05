@@ -19,6 +19,7 @@ pub const ISLAND: &str = "island";
 pub const TOAST: &str = "toast";
 pub const DIALOG: &str = "dialog";
 pub const SETTINGS: &str = "settings";
+pub const HARNESS: &str = "harness";
 
 /// Orb diameter, CSS px.
 pub const ORB_SIZE: f64 = 48.0;
@@ -346,6 +347,44 @@ fn apply_geometry(core: &Core, window: &WebviewWindow, g: PanelGeometry) {
     if let Some(hwnd) = hwnd_of(window) {
         winutil::place(hwnd, g.x, g.y, g.w, g.h);
     }
+}
+
+/// Create (if needed) and show the centralized tabbed Harness workspace. Never activates.
+pub fn open_harness(core: &Core, focus_window_id: Option<u8>, anchor: Option<PhysRect>) -> anyhow::Result<()> {
+    let existed = core.app.get_webview_window(HARNESS).is_some();
+    let window = ensure(
+        core,
+        Spec {
+            label: HARNESS,
+            query: format!("view=harness&label={HARNESS}"),
+            title: "Snipa workspace",
+            size: (520.0, 680.0),
+            min_size: Some((COLLAPSED_SIZE.0, COLLAPSED_SIZE.1)),
+            always_on_top: true,
+            skip_taskbar: false,
+            resizable: true,
+            noactivate: true,
+        },
+    )?;
+    if !existed {
+        let default_size = core.settings.get().chat.default_size;
+        let monitor = match anchor {
+            Some(rect) => capture::monitor_from_rect(rect),
+            None => island_monitor(core),
+        };
+        let remembered = core.ui.lock().panel_free.get(HARNESS).copied();
+        let (size, geometry) = match remembered {
+            Some(g) if on_some_monitor(g) => (PanelSize::Free, g),
+            _ => (default_size, panel_geometry(&monitor, default_size, 0)),
+        };
+        core.ui.lock().panels.insert(HARNESS.to_string(), PanelState { label: HARNESS.to_string(), size, collapsed: false });
+        apply_geometry(core, &window, geometry);
+    }
+    show(&window, false);
+    if let Some(id) = focus_window_id {
+        core.emit(EVT_HARNESS_TAB, id);
+    }
+    Ok(())
 }
 
 /// Create (if needed) and show the chat panel with this label. Never activates.

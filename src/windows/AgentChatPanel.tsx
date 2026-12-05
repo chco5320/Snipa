@@ -24,7 +24,7 @@ const NOTICE_MS = 4000;
 
 /** A stand-in row for a streaming answer the fetched thread does not hold yet. */
 function placeholderAnswer(id: number, threadId: number): Turn {
-  return { id, threadId, role: 'assistant', kind: 'answer', text: '', media: [], clipPath: null, status: 'pending', error: null, model: null, createdAt: 0 };
+  return { id, threadId, role: 'assistant', kind: 'answer', text: '', media: [], clipPath: null, status: 'pending', error: null, model: null, parentTurnId: null, createdAt: 0 };
 }
 
 /** Status word and first line of the latest answer, for the tiny pill and the collapsed tab. */
@@ -41,16 +41,23 @@ function Preview({ chat, turns, generating, recording }: { chat: ChatStore; turn
   );
 }
 
-export default function AgentChatPanel() {
+export interface AgentChatPanelProps {
+  /** When embedded inside `HarnessWindow`, pass the active live Window id and the harness label. */
+  embeddedWindowId?: number | null;
+  harnessLabel?: string;
+}
+
+export default function AgentChatPanel(props?: AgentChatPanelProps) {
   const params = useMemo(() => viewParams(), []);
-  const windowId = params.id;
-  const label = params.label;
+  const embedded = props?.embeddedWindowId !== undefined;
+  const windowId = embedded ? (props?.embeddedWindowId ?? null) : params.id;
+  const label = props?.harnessLabel ?? params.label;
   const { settings, windows } = useSession();
   const chat = useMemo(() => createChatStore(), []);
 
   const win = windowId !== null ? windows.find((w) => w.id === windowId) ?? null : null;
   // A live Window's thread changes after New thread; a saved thread is fixed by the URL.
-  const threadId = windowId !== null ? win?.threadId ?? null : params.thread;
+  const threadId = windowId !== null ? win?.threadId ?? null : (embedded ? null : params.thread);
 
   const [thread, setThread] = useState<Thread | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -62,6 +69,8 @@ export default function AgentChatPanel() {
   const [choice, setChoice] = useState<ModelChoice | null>(null);
   /** Cards whose answer the user showed or hid by hand. */
   const [toggled, setToggled] = useState<Record<number, boolean>>({});
+  /** Capture card currently linked for targeted follow-ups. */
+  const [linkedTurnId, setLinkedTurnId] = useState<number | null>(null);
   const [showJump, setShowJump] = useState(false);
 
   const threadRef = useRef<number | null>(threadId);
@@ -108,6 +117,7 @@ export default function AgentChatPanel() {
     setThread(null);
     setLoadError(null);
     setToggled({});
+    setLinkedTurnId(null);
     following.current = true;
     setShowJump(false);
     load();
@@ -214,34 +224,42 @@ export default function AgentChatPanel() {
     else api.closePanel(label).catch(fail);
   }, [windowId, label, fail]);
 
-  const send = useCallback(async (text: string): Promise<boolean> => {
+  const send = useCallback(async (text: string, attachments?: string[]): Promise<boolean> => {
     const id = threadRef.current;
     if (id === null) return false;
     following.current = true;
     try {
       // A live Window answers with its own model; a saved thread uses the one picked here.
-      await api.sendFollowup(id, text, windowId === null && choice ? choice : undefined);
+      await api.sendFollowup(id, text, windowId === null && choice ? choice : undefined, linkedTurnId, attachments);
+      setLinkedTurnId(null);
       return true;
     } catch (e) {
       fail(e);
       return false;
     }
-  }, [windowId, choice, fail]);
+  }, [windowId, choice, linkedTurnId, fail]);
 
   const toggleCard = useCallback((key: number) => {
     setToggled((prev) => ({ ...prev, [key]: !(key in prev ? prev[key] : initialHidden.current.get(key) ?? false) }));
   }, []);
   const retry = useCallback((turnId: number) => { api.retryTurn(turnId).catch(fail); }, [fail]);
 
+  const setSaveDir = useCallback((dir: string | null) => {
+    if (windowId === null) return;
+    api.patchWindow(windowId, { color: null, protocol: null, provider: null, model: null, sendTo: null, saveDir: dir ?? '' })
+      .then(() => say(dir ? `Captures will save to ${dir}` : 'Capture folder cleared'), fail);
+  }, [windowId, say, fail]);
+
   const actions: HeaderActions = {
     capture: () => { if (windowId !== null) api.captureWindow(windowId).catch(fail); },
     chooseModel: (next) => {
-      if (windowId !== null) api.patchWindow(windowId, { color: null, protocol: null, provider: next.provider, model: next.model, sendTo: null }).catch(fail);
+      if (windowId !== null) api.patchWindow(windowId, { color: null, protocol: null, provider: next.provider, model: next.model, sendTo: null, saveDir: null }).catch(fail);
       else setChoice(next);
     },
     chooseProtocol: (name) => {
-      if (windowId !== null) api.patchWindow(windowId, { color: null, protocol: name, provider: null, model: null, sendTo: null }).catch(fail);
+      if (windowId !== null) api.patchWindow(windowId, { color: null, protocol: name, provider: null, model: null, sendTo: null, saveDir: null }).catch(fail);
     },
+    setSaveDir,
     size: (size: PanelSize) => { api.setPanelSize(label, size).catch(fail); },
     collapse: () => { api.setPanelCollapsed(label, true).catch(fail); },
     newThread: () => { if (windowId !== null) api.newThread(windowId).catch(fail); },
@@ -342,19 +360,46 @@ export default function AgentChatPanel() {
   const provider = windowId !== null ? win?.provider : choice?.provider ?? thread?.provider;
   const model = windowId !== null ? win?.model : choice?.model ?? thread?.model;
   const hotkey = win?.hotkey;
+  const linkedCard = linkedTurnId !== null ? cards.find((c) => c.key === linkedTurnId) ?? null : null;
 
   return (
-    <div className="island chat" style={surface} data-size={panel.size}>
+    <div className={embedded ? 'chat chat--embedded' : 'island chat'} style={surface} data-size={panel.size}>
       <Header
         title={title} color={color} generating={generating} live={win} settings={settings} panelSize={panel.size}
         provider={provider ?? settings.providers.defaultProvider} model={model ?? ''} protocol={win?.protocol ?? thread?.protocol ?? ''}
         hasAnswer={hasAnswer} menu={menu} setMenu={setMenu} actions={actions}
       />
+      {win && (
+        <div className="chat-prefs" aria-label="Window preferences">
+          <button type="button" className="chat-pref" onClick={() => setMenu(menu === 'model' ? null : 'model')}>
+            <span className="meta">Model</span>
+            <span className="mono truncate">{model || 'Default'}</span>
+          </button>
+          <button type="button" className="chat-pref" onClick={() => setMenu(menu === 'protocol' ? null : 'protocol')}>
+            <span className="meta">Protocol</span>
+            <span className="truncate">{win.protocol}</span>
+          </button>
+          <button type="button" className="chat-pref" onClick={() => setMenu(menu === 'folder' ? null : 'folder')}>
+            <span className="meta">Folder</span>
+            <span className="mono truncate">{win.saveDir ? win.saveDir.split(/[\\/]/).filter(Boolean).pop() : 'None'}</span>
+          </button>
+        </div>
+      )}
       <div className="chat-body">
         <div className="chat-thread" ref={scroller} onScroll={onScroll}>
           <div className="chat-thread__inner" ref={content}>
             {cards.map((card) => (
-              <CaptureCard key={card.key} card={card} chat={chat} hidden={isHidden(card.key)} onToggle={toggleCard} onEnlarge={setEnlarged} onRetry={retry} />
+              <CaptureCard
+                key={card.key}
+                card={card}
+                chat={chat}
+                hidden={isHidden(card.key)}
+                linked={linkedTurnId === card.key}
+                onToggle={toggleCard}
+                onLink={(c) => setLinkedTurnId((prev) => (prev === c.key ? null : c.key))}
+                onEnlarge={setEnlarged}
+                onRetry={retry}
+              />
             ))}
             {cards.length === 0 && (
               <p className="chat-empty">
@@ -364,8 +409,8 @@ export default function AgentChatPanel() {
                     ? <Spinner label="Loading thread" />
                     : windowId !== null
                       ? hotkey
-                        ? `Press the camera on Window ${windowId} or ${hotkey} to capture.`
-                        : `Press the camera on Window ${windowId} to capture.`
+                        ? `Configure preferences above, or press the camera on Window ${windowId} (${hotkey}) to capture.`
+                        : `Configure preferences above, or press the camera on Window ${windowId} to capture.`
                       : 'This thread has no captures yet.'}
               </p>
             )}
@@ -379,7 +424,17 @@ export default function AgentChatPanel() {
         )}
       </div>
       {notice && <p className="chat-notice" data-tone={notice.tone} role="status">{notice.text}</p>}
-      <Composer ref={composer} generating={generating} disabled={threadId === null} onSend={send} onStop={stop} />
+      <Composer
+        ref={composer}
+        generating={generating}
+        disabled={threadId === null}
+        linkedCard={linkedCard}
+        saveDir={win?.saveDir ?? null}
+        onUnlink={() => setLinkedTurnId(null)}
+        onSetSaveDir={win ? setSaveDir : undefined}
+        onSend={send}
+        onStop={stop}
+      />
       {enlarged && (
         <div className="lightbox" role="dialog" aria-label="Capture" onClick={() => setEnlarged(null)}>
           <img src={mediaUrl(enlarged.path)} alt="Capture at full size" draggable={false} />
@@ -388,7 +443,7 @@ export default function AgentChatPanel() {
           </IconButton>
         </div>
       )}
-      <ResizeEdges onResizeStart={() => run(api.setPanelSize(label, 'free'))} />
+      {!embedded && <ResizeEdges onResizeStart={() => run(api.setPanelSize(label, 'free'))} />}
     </div>
   );
 }

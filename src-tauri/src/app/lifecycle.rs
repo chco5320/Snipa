@@ -256,7 +256,7 @@ fn webview_of(core: &CoreRef, label: &str) -> Option<WebviewWindow> {
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     let Some(core) = window.app_handle().try_state::<CoreRef>().map(|s| s.inner().clone()) else { return };
     let label = window.label().to_string();
-    let is_chat = label.starts_with("chat-");
+    let is_chat = label.starts_with("chat-") || label == webviews::HARNESS;
     let qc_id = label.strip_prefix("qc-").and_then(|s| s.parse::<u8>().ok());
     match event {
         WindowEvent::CloseRequested { api, .. } => {
@@ -273,7 +273,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             } else if label == webviews::TOAST {
                 api.prevent_close();
                 classic::dismiss_toast(&core);
-            } else if webviews::chat_window_id(&label).is_some() {
+            } else if webviews::chat_window_id(&label).is_some() || label == webviews::HARNESS {
                 api.prevent_close();
                 sessions::close_panel(&core, &label);
             } else if qc_id.is_some() {

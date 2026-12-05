@@ -12,4 +12,8 @@ clipPath: string | null, status: TurnStatus, error: string | null,
 /**
  * Model that produced an `Answer` turn.
  */
-model: string | null, createdAt: number, };
+model: string | null, 
+/**
+ * Optional parent capture turn id when this follow-up is linked to a specific snip.
+ */
+parentTurnId: number | null, createdAt: number, };
