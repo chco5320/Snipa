@@ -1,0 +1,65 @@
+/* Answer prose. Sizes are relative to --text-prose; colours are tokens. */
+.md { font-size: var(--text-prose); line-height: 1.55; color: var(--text); overflow-wrap: anywhere; }
+.md > * { margin: 0; max-width: 72ch; }
+.md > * + * { margin-top: 0.7em; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-weight: 600; line-height: 1.3; }
+.md h1 { font-size: 1.3em; }
+.md h2 { font-size: 1.15em; }
+.md h3, .md h4, .md h5, .md h6 { font-size: 1em; }
+.md > :is(h1, h2, h3, h4) { margin-top: 1.1em; }
+.md > :first-child { margin-top: 0; }
+.md strong { font-weight: 600; }
+.md ul, .md ol { padding-left: 1.3em; }
+.md li + li, .md li > ul, .md li > ol { margin-top: 0.25em; }
+.md li > p { margin: 0; }
+.md li > p + p { margin-top: 0.4em; }
+.md li::marker { color: var(--text-faint); }
+.md ul.contains-task-list { list-style: none; padding-left: 0.2em; }
+.md input[type='checkbox'] { margin-right: 0.5em; accent-color: var(--accent); }
+.md blockquote { padding-left: 0.9em; color: var(--text-muted); box-shadow: inset 2px 0 0 var(--line-strong); }
+.md blockquote > * { margin: 0; }
+.md blockquote > * + * { margin-top: 0.5em; }
+.md hr { height: 1px; border: 0; background: var(--line); }
+.md a { text-decoration: underline; text-decoration-color: color-mix(in oklab, var(--accent) 45%, transparent); text-underline-offset: 0.18em; cursor: pointer; }
+.md del { color: var(--text-muted); }
+
+.md :not(pre) > code {
+  padding: 0.1em 0.35em; border-radius: var(--radius-inner);
+  background: var(--tone-1); font-size: 0.875em;
+}
+
+/* Code block: a recessed well with its language and a copy button. */
+.md-code { max-width: none; border-radius: var(--radius); background: var(--bg-sunken); overflow: hidden; }
+.md-code__bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 0 12px; }
+.md-code__lang { color: var(--text-faint); font: 500 var(--text-meta)/1 var(--font-mono); user-select: none; }
+.md-code pre { margin: 0; padding: 4px 12px 12px; overflow-x: auto; font-size: 0.8125em; line-height: 1.55; tab-size: 2; }
+.md-code code { font-family: var(--font-mono); }
+
+/* Tables scroll sideways inside their own box instead of widening the panel. */
+.md-table { max-width: none; overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: 0.875em; font-variant-numeric: tabular-nums; }
+.md th, .md td { padding: 6px 12px; text-align: left; vertical-align: top; }
+.md th { color: var(--text-muted); font-weight: 500; white-space: nowrap; }
+.md tr + tr td, .md thead + tbody tr:first-child td { box-shadow: inset 0 1px 0 var(--line); }
+.md th:first-child, .md td:first-child { padding-left: 0; }
+
+/* The streaming caret rides the end of the last line of prose. */
+.md--streaming > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.md--streaming > :is(ul, ol):last-child > li:last-child::after {
+  content: ''; display: inline-block; vertical-align: text-bottom;
+  width: 0.5em; height: 1.1em; margin-left: 0.15em;
+  border-radius: 2px; background: var(--accent);
+  animation: md-caret 1s steps(2, jump-none) infinite;
+}
+@keyframes md-caret { from { opacity: 1; } to { opacity: 0.25; } }
+
+/* Syntax colours, drawn from the accent, the status tokens and the pastel Window palette. */
+.md .hljs-comment, .md .hljs-quote, .md .hljs-meta { color: var(--text-faint); font-style: italic; }
+.md .hljs-keyword, .md .hljs-selector-tag, .md .hljs-built_in, .md .hljs-doctag { color: color-mix(in oklab, var(--accent) 80%, var(--text)); }
+.md .hljs-string, .md .hljs-regexp, .md .hljs-addition, .md .hljs-symbol, .md .hljs-bullet { color: var(--ok); }
+.md .hljs-number, .md .hljs-literal, .md .hljs-variable.constant_ { color: var(--warn); }
+.md .hljs-title, .md .hljs-section, .md .hljs-selector-id, .md .hljs-selector-class { color: color-mix(in oklab, var(--window-3) 80%, var(--text)); }
+.md .hljs-attr, .md .hljs-attribute, .md .hljs-name, .md .hljs-tag, .md .hljs-type, .md .hljs-params { color: color-mix(in oklab, var(--window-4) 80%, var(--text)); }
+.md .hljs-deletion { color: var(--alert); }
+.md .hljs-emphasis { font-style: italic; }
+.md .hljs-strong { font-weight: 600; }

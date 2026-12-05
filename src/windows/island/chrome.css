@@ -1,0 +1,13 @@
+/* Edge and corner resize zones for an undecorated window. Thinner than the island padding. */
+.resize-edge { position: absolute; z-index: 5; }
+.resize-edge--n, .resize-edge--s { left: 12px; right: 12px; height: 5px; cursor: ns-resize; }
+.resize-edge--e, .resize-edge--w { top: 12px; bottom: 12px; width: 5px; cursor: ew-resize; }
+.resize-edge--n { top: 0; }
+.resize-edge--s { bottom: 0; }
+.resize-edge--e { right: 0; }
+.resize-edge--w { left: 0; }
+.resize-edge--ne, .resize-edge--nw, .resize-edge--se, .resize-edge--sw { width: 12px; height: 12px; }
+.resize-edge--ne { top: 0; right: 0; cursor: nesw-resize; }
+.resize-edge--sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.resize-edge--nw { top: 0; left: 0; cursor: nwse-resize; }
+.resize-edge--se { bottom: 0; right: 0; cursor: nwse-resize; }

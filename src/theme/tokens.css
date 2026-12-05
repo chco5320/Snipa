@@ -1,0 +1,107 @@
+/*
+ * The only token file: Stone Islands, adopted from hub_chaz (PRD §3.1). Component CSS reads
+ * these variables and nothing else. No ad-hoc colours, no outer gradients, no harsh borders
+ * between surfaces: hierarchy comes from tone steps and 20px island geometry.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Neutral Scale (Stone Dark — darkest to lightest) */
+  --bg-sunken: #101018;          /* Backdrop / recessed wells */
+  --bg: #1b1b21;                 /* Primary island & panel surface */
+  --bg-raised: #25252a;          /* Cards, elevated controls inside an island */
+  --bg-overlay: #302f36;         /* Popovers, menus, tooltips */
+  --line: #f0f0f91a;             /* Subtle hairline divider */
+  --line-strong: #5e5e64;        /* Emphasized control border */
+
+  /* Typography Ink */
+  --text: #f0f0f9;               /* Primary text */
+  --text-muted: #ababb3;         /* Secondary labels & hints */
+  --text-faint: #8d8d97;         /* Hotkey badges, timestamps */
+
+  /* Interactive Tone Steps */
+  --tone-1: color-mix(in oklab, var(--text) 7%, transparent);
+  --tone-2: color-mix(in oklab, var(--text) 12%, transparent);
+
+  /* Primary Accent (Powder Blue default; user-selectable in Settings) */
+  --accent: #9ccbf2;
+  --accent-ink: #0f1f2c;
+  --accent-soft: color-mix(in oklab, var(--accent) 14%, transparent);
+
+  /* Semantic Status */
+  --ok: #7fc8a0;                 /* Success / connected / ready */
+  --warn: #e5b567;               /* Recording / countdown warning */
+  --alert: #f08a80;              /* Error / destructive / unread badge */
+  --alert-soft: color-mix(in oklab, var(--alert) 14%, transparent);
+
+  /* Typography */
+  --font: 'Figtree', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --text-meta: 12px;
+  --text-body: 14px;
+  --text-prose: 16px;
+  --text-lead: 17px;
+  --text-title: 24px;
+
+  /* Radii & Spacing */
+  --radius-inner: 4px;
+  --radius: 10px;
+  --radius-field: 12px;
+  --radius-island: 20px;
+  --radius-pill: 9999px;
+  --control-sm: 28px;
+  --control-md: 36px;
+  --gutter: 8px;
+  --shadow-overlay: 0 12px 32px -8px rgb(0 0 0 / 0.5);
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-press: 100ms;
+  --duration-fast: 150ms;
+  --duration-reveal: 200ms;
+
+  /* Space (hub_chaz scale) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 32px;
+
+  /* Default pastel Window palette (PRD §3.2); Settings overrides per Window. */
+  --window-1: #9ccbf2;
+  --window-2: #7fc8a0;
+  --window-3: #c5b3f0;
+  --window-4: #f2c19c;
+  --window-5: #f0a3b8;
+  --window-fill-opacity: 0.08;
+  --window-border-opacity: 0.85;
+}
+
+/* Light theme: chosen in Settings, or follows Windows when the theme is "system". */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg-sunken: #e6e6ec;
+  --bg: #f6f6f9;
+  --bg-raised: #ffffff;
+  --bg-overlay: #ffffff;
+  --line: #1b1b211f;
+  --line-strong: #a4a4ad;
+  --text: #1b1b21;
+  --text-muted: #55555e;
+  --text-faint: #70707a;
+  --accent-ink: #0f1f2c;
+  --ok: #2e8b5e;
+  --warn: #a8741a;
+  --alert: #c8483d;
+  --shadow-overlay: 0 12px 32px -8px rgb(16 16 24 / 0.22);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: #5c6068;
+    --line-strong: #7d8189;
+    --text-faint: #a4a8af;
+    --text-muted: #c6c9ce;
+  }
+}
