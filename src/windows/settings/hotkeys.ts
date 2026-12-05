@@ -1,6 +1,7 @@
-/** Turns keyboard events into the combo strings the backend parses (`Ctrl+Alt+N`, `PrintScreen`). */
+/** Turns keyboard and mouse events into the combo strings the backend parses (`Ctrl+Alt+N`, `PrintScreen`, `Mouse4`). */
 
 export interface KeyLike { key: string; code?: string; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }
+export interface MouseLike { button: number; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }
 
 const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'OS', 'AltGraph']);
 
@@ -17,7 +18,7 @@ const KEY_NAMES: Record<string, string> = {
 };
 
 /** Modifiers held right now, in the backend's canonical order. */
-export function modifiersOf(e: KeyLike): string[] {
+export function modifiersOf(e: Pick<KeyLike, 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>): string[] {
   return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win'].filter((m): m is string => Boolean(m));
 }
 
@@ -62,4 +63,20 @@ export function recordKey(e: KeyLike): Recorded {
     return { type: 'partial', shown: name, needsModifier: true };
   }
   return { type: 'combo', combo: [...mods, name].join('+') };
+}
+
+const MOUSE_BUTTON_NAMES: Record<number, string> = {
+  3: 'Mouse4',
+  4: 'Mouse5',
+};
+
+/**
+ * Turns a mouse side-button press (`button === 3` or `4`) into a combo (`Mouse4`, `Ctrl+Mouse5`).
+ * Returns null for primary/middle/right clicks so normal UI interaction still works.
+ */
+export function recordMouse(e: MouseLike): Recorded | null {
+  const name = MOUSE_BUTTON_NAMES[e.button];
+  if (!name) return null;
+  const mods = modifiersOf(e);
+  return { type: 'combo', combo: mods.length > 0 ? [...mods, name].join('+') : name };
 }

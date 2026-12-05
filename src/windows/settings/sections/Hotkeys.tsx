@@ -1,10 +1,10 @@
-import { type KeyboardEvent, useEffect, useState } from 'react';
+import { type KeyboardEvent, type MouseEvent, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { api, errorCode, errorMessage } from '../../../lib/ipc';
 import type { HotkeyState, HotkeyStatus } from '../../../lib/types';
 import { Button, IconButton } from '../../../ui/kit';
 import { HOTKEY_STATE_LABEL, hotkeyId, hotkeyLabel } from '../constants';
-import { modifiersOf, recordKey } from '../hotkeys';
+import { modifiersOf, recordKey, recordMouse } from '../hotkeys';
 import { Chip, type ChipTone, Group, Page } from '../parts';
 import { useStore } from '../store';
 
@@ -58,6 +58,22 @@ function HotkeyRow({ status }: { status: HotkeyStatus }) {
     }
   };
 
+  const onMouseDown = (e: MouseEvent<HTMLButtonElement>) => {
+    if (!recording) return;
+    const r = recordMouse(e.nativeEvent);
+    if (!r) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (r.type === 'combo') void rebind(r.combo);
+  };
+
+  const suppressSideMouse = (e: MouseEvent<HTMLButtonElement>) => {
+    if (e.button === 3 || e.button === 4) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   const shown = recording ? (held ? `${held}+…` : 'Press a shortcut') : status.combo || 'Not set';
   const suggestion = status.suggestion && status.suggestion !== status.combo ? status.suggestion : null;
 
@@ -73,6 +89,9 @@ function HotkeyRow({ status }: { status: HotkeyStatus }) {
         onClick={() => (recording ? stop() : setRecording(true))}
         onKeyDown={onKeyDown}
         onKeyUp={(e) => recording && setHeld(modifiersOf(e.nativeEvent).join('+'))}
+        onMouseDown={onMouseDown}
+        onMouseUp={suppressSideMouse}
+        onAuxClick={suppressSideMouse}
         onBlur={stop}
       >
         {shown}
@@ -99,7 +118,7 @@ export function Hotkeys() {
 
   return (
     <Page lead="Global shortcuts work from any app. Click one, then press the new combination.">
-      <Group note="Bare Esc is never captured globally. Esc only closes a Window while its frame, Quick Context box or chat panel has focus. While recording here, Esc cancels and Backspace clears.">
+      <Group note="Bare Esc is never captured globally. Esc only closes a Window while its frame, Quick Context box or chat panel has focus. Mouse side buttons (Mouse4, Mouse5) can be bound with or without modifiers. While recording here, Esc cancels and Backspace clears.">
         {hotkeys.length === 0 && <p className="set-empty muted">{error ?? 'No shortcuts are registered yet.'}</p>}
         {hotkeys.map((status) => <HotkeyRow key={hotkeyId(status.action)} status={status} />)}
       </Group>

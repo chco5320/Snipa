@@ -4,7 +4,7 @@ import { emitMock } from '../../../src/lib/ipc';
 import { mockState, resetMock, setMockHandler } from '../../../src/lib/mock';
 import type { HotkeyAction, HotkeyStatus } from '../../../src/lib/types';
 import SettingsModal from '../../../src/windows/SettingsModal';
-import { keyName, recordKey } from '../../../src/windows/settings/hotkeys';
+import { keyName, recordKey, recordMouse } from '../../../src/windows/settings/hotkeys';
 import { callsTo, openView } from './helpers';
 
 const ev = (key: string, code: string, mods: Partial<Record<'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey', boolean>> = {}) => ({ key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
@@ -39,6 +39,16 @@ describe('hotkey combos from key events', () => {
     expect(recordKey(ev('Alt', 'AltLeft', { ctrlKey: true, altKey: true }))).toEqual({ type: 'partial', shown: 'Ctrl+Alt', needsModifier: false });
     expect(recordKey(ev('n', 'KeyN'))).toEqual({ type: 'partial', shown: 'N', needsModifier: true });
     expect(recordKey(ev('PrintScreen', 'PrintScreen'))).toEqual({ type: 'combo', combo: 'PrintScreen' });
+  });
+
+  it('records mouse side buttons with or without modifiers and ignores primary/right clicks', () => {
+    const mev = (button: number, mods: Partial<Record<'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey', boolean>> = {}) => ({ button, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
+    expect(recordMouse(mev(3))).toEqual({ type: 'combo', combo: 'Mouse4' });
+    expect(recordMouse(mev(4))).toEqual({ type: 'combo', combo: 'Mouse5' });
+    expect(recordMouse(mev(3, { ctrlKey: true, shiftKey: true }))).toEqual({ type: 'combo', combo: 'Ctrl+Shift+Mouse4' });
+    expect(recordMouse(mev(0))).toBeNull();
+    expect(recordMouse(mev(1))).toBeNull();
+    expect(recordMouse(mev(2))).toBeNull();
   });
 });
 
@@ -185,5 +195,21 @@ describe('Settings: Hotkeys', () => {
     emitMock('snipa://hotkeys', [status({ kind: 'classic_snip' }, 'PrintScreen')]);
     await waitFor(() => expect(recorder('Classic snip')).toHaveTextContent('PrintScreen'));
     expect(screen.queryByRole('button', { name: /^Shortcut for New Window/ })).toBeNull();
+  });
+
+  it('binds both mouse side buttons independently without modifiers', async () => {
+    await open();
+    const snipRec = recorder('Classic snip');
+    fireEvent.click(snipRec);
+    fireEvent.mouseDown(snipRec, { button: 3 });
+    await waitFor(() => expect(callsTo('rebind_hotkey')[0]).toEqual({ action: { kind: 'classic_snip' }, combo: 'Mouse4' }));
+    await waitFor(() => expect(recorder('Classic snip')).toHaveTextContent('Mouse4'));
+
+    const winRec = recorder('New Window');
+    fireEvent.click(winRec);
+    fireEvent.mouseDown(winRec, { button: 4 });
+    await waitFor(() => expect(callsTo('rebind_hotkey')[1]).toEqual({ action: { kind: 'new_window' }, combo: 'Mouse5' }));
+    await waitFor(() => expect(recorder('New Window')).toHaveTextContent('Mouse5'));
+    expect(recorder('Classic snip')).toHaveTextContent('Mouse4');
   });
 });

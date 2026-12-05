@@ -1,8 +1,9 @@
-//! Conflict-free global hotkeys via `RegisterHotKey` (PRD §10.2). Owner: WS-2.
+//! Conflict-free global hotkeys via `RegisterHotKey` and mouse side buttons via `WH_MOUSE_LL` (PRD §10.2). Owner: WS-2.
 //!
-//! A dedicated thread owns the registrations and the `WM_HOTKEY` loop. Bare `Esc` (or any
-//! combo without a modifier, other than `PrintScreen`) is rejected as `Invalid`: Snipa never
-//! intercepts unmodified keys globally (PRD §5.6).
+//! A dedicated thread owns the registrations, the low-level mouse hook, and the `WM_HOTKEY` loop.
+//! Bare `Esc` (or any keyboard combo without a modifier, other than `PrintScreen`) is rejected as
+//! `Invalid`: Snipa never intercepts unmodified keys globally (PRD §5.6). Mouse side buttons
+//! (`Mouse4` / `Mouse5`) are allowed with or without modifiers.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -12,14 +13,17 @@ use std::thread::JoinHandle;
 
 use parking_lot::Mutex;
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, TranslateMessage, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_HOTKEY,
-    WNDCLASSEXW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, HWND_MESSAGE,
+    MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_HOTKEY, WM_XBUTTONDOWN,
+    WM_XBUTTONUP, WNDCLASSEXW,
 };
 
 use crate::ipc::{HotkeyAction, HotkeyMap, HotkeyState, HotkeyStatus, MAX_WINDOWS};
@@ -37,7 +41,17 @@ pub const MOD_WIN: u32 = 0x0008;
 /// Held keys do not re-fire the hotkey.
 const MOD_NOREPEAT: u32 = 0x4000;
 
+const VK_XBUTTON1: u32 = 0x05;
+const VK_XBUTTON2: u32 = 0x06;
 const VK_SNAPSHOT: u32 = 0x2C;
+
+fn allows_bare(vk: u32) -> bool {
+    matches!(vk, VK_SNAPSHOT | VK_XBUTTON1 | VK_XBUTTON2)
+}
+
+fn is_mouse_combo(combo: Combo) -> bool {
+    matches!(combo.vk, VK_XBUTTON1 | VK_XBUTTON2)
+}
 
 /// A parsed combo. `modifiers` uses the Win32 `MOD_*` bits; `vk` is a virtual-key code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +77,8 @@ const NAMED_KEYS: &[(&str, u32)] = &[
     ("Enter", 0x0D),
     ("Tab", 0x09),
     ("PrintScreen", VK_SNAPSHOT),
+    ("Mouse4", VK_XBUTTON1),
+    ("Mouse5", VK_XBUTTON2),
     ("Up", 0x26),
     ("Down", 0x28),
     ("Left", 0x25),
@@ -123,6 +139,12 @@ const KEY_ALIASES: &[(&str, u32)] = &[
     ("grave", 0xC0),
     ("backslash", 0xDC),
     ("quote", 0xDE),
+    ("xbutton1", VK_XBUTTON1),
+    ("xbutton2", VK_XBUTTON2),
+    ("mb4", VK_XBUTTON1),
+    ("mb5", VK_XBUTTON2),
+    ("mouseback", VK_XBUTTON1),
+    ("mouseforward", VK_XBUTTON2),
 ];
 
 fn modifier_bit(token: &str) -> Option<u32> {
@@ -213,7 +235,7 @@ pub fn parse_combo(combo: &str) -> Result<Combo, ComboError> {
         }
     }
     let vk = vk.ok_or(ComboError::Empty)?;
-    if modifiers == 0 && vk != VK_SNAPSHOT {
+    if modifiers == 0 && !allows_bare(vk) {
         return Err(ComboError::NoModifier);
     }
     Ok(Combo { modifiers, vk })
@@ -349,17 +371,62 @@ trait Registrar {
     fn unregister(&mut self, id: i32);
 }
 
-struct Win32Registrar(HWND);
+struct Win32Registrar {
+    hwnd: HWND,
+    mouse_hook: Option<HHOOK>,
+    mouse_bindings: HashMap<i32, Combo>,
+    swallowed_xbuttons: u32,
+}
+
+impl Win32Registrar {
+    fn new(hwnd: HWND) -> Self {
+        Self { hwnd, mouse_hook: None, mouse_bindings: HashMap::new(), swallowed_xbuttons: 0 }
+    }
+}
 
 impl Registrar for Win32Registrar {
     fn register(&mut self, id: i32, combo: Combo) -> bool {
+        if is_mouse_combo(combo) {
+            if id == PROBE_ID {
+                return true;
+            }
+            self.mouse_bindings.insert(id, combo);
+            if self.mouse_hook.is_none() {
+                match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0) } {
+                    Ok(hook) => self.mouse_hook = Some(hook),
+                    Err(err) => {
+                        tracing::warn!(?err, "failed to install WH_MOUSE_LL hook");
+                        self.mouse_bindings.remove(&id);
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
         let flags = HOT_KEY_MODIFIERS(combo.modifiers | MOD_NOREPEAT);
-        unsafe { RegisterHotKey(Some(self.0), id, flags, combo.vk).is_ok() }
+        unsafe { RegisterHotKey(Some(self.hwnd), id, flags, combo.vk).is_ok() }
     }
 
     fn unregister(&mut self, id: i32) {
+        if id == PROBE_ID {
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.hwnd), id);
+            }
+            return;
+        }
+        if self.mouse_bindings.remove(&id).is_some() {
+            if self.mouse_bindings.is_empty() {
+                if let Some(hook) = self.mouse_hook.take() {
+                    unsafe {
+                        let _ = UnhookWindowsHookEx(hook);
+                    }
+                }
+                self.swallowed_xbuttons = 0;
+            }
+            return;
+        }
         unsafe {
-            let _ = UnregisterHotKey(Some(self.0), id);
+            let _ = UnregisterHotKey(Some(self.hwnd), id);
         }
     }
 }
@@ -566,6 +633,7 @@ type Job = Box<dyn FnOnce(&mut ThreadState) + Send>;
 
 const WM_RUN_JOBS: u32 = WM_APP + 1;
 const WM_STOP: u32 = WM_APP + 2;
+const WM_MOUSE_HOTKEY: u32 = WM_APP + 3;
 
 struct Inner {
     thread_id: u32,
@@ -685,6 +753,73 @@ impl HotkeyManager {
     }
 }
 
+fn current_modifiers() -> u32 {
+    let down = |vk: i32| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 };
+    let mut mods = 0u32;
+    if down(0x11) {
+        mods |= MOD_CTRL;
+    }
+    if down(0x12) {
+        mods |= MOD_ALT;
+    }
+    if down(0x10) {
+        mods |= MOD_SHIFT;
+    }
+    if down(0x5B) || down(0x5C) {
+        mods |= MOD_WIN;
+    }
+    mods
+}
+
+unsafe extern "system" fn mouse_hook_proc(n_code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if n_code >= 0 {
+        let msg = wparam.0 as u32;
+        if msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP {
+            let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            let xbutton = (info.mouseData >> 16) & 0xFFFF;
+            let vk = match xbutton {
+                1 => Some(VK_XBUTTON1),
+                2 => Some(VK_XBUTTON2),
+                _ => None,
+            };
+            if let Some(vk) = vk {
+                let bit = 1u32 << xbutton;
+                let swallow = STATE.with(|cell| {
+                    let Ok(mut guard) = cell.try_borrow_mut() else {
+                        return false;
+                    };
+                    let Some(state) = guard.as_mut() else {
+                        return false;
+                    };
+                    if msg == WM_XBUTTONDOWN {
+                        let target = Combo { modifiers: current_modifiers(), vk };
+                        if let Some((&id, _)) = state.registrar.mouse_bindings.iter().find(|(_, c)| **c == target) {
+                            state.registrar.swallowed_xbuttons |= bit;
+                            let _ = PostMessageW(
+                                Some(state.registrar.hwnd),
+                                WM_MOUSE_HOTKEY,
+                                WPARAM(id as usize),
+                                LPARAM(0),
+                            );
+                            return true;
+                        }
+                        false
+                    } else if (state.registrar.swallowed_xbuttons & bit) != 0 {
+                        state.registrar.swallowed_xbuttons &= !bit;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if swallow {
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    CallNextHookEx(None, n_code, wparam, lparam)
+}
+
 unsafe extern "system" fn hotkey_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -733,7 +868,7 @@ fn hotkey_thread(sink: HotkeySink, jobs: Receiver<Job>, ready: Sender<anyhow::Re
         }
     };
     STATE.with(|cell| {
-        *cell.borrow_mut() = Some(ThreadState { table: Table::default(), registrar: Win32Registrar(hwnd), sink });
+        *cell.borrow_mut() = Some(ThreadState { table: Table::default(), registrar: Win32Registrar::new(hwnd), sink });
     });
     let _ = ready.send(Ok((unsafe { GetCurrentThreadId() }, hwnd.0 as isize)));
 
@@ -742,7 +877,7 @@ fn hotkey_thread(sink: HotkeySink, jobs: Receiver<Job>, ready: Sender<anyhow::Re
     // cares about is posted, and it keeps the state borrow out of re-entrant window calls.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         match msg.message {
-            WM_HOTKEY => {
+            WM_HOTKEY | WM_MOUSE_HOTKEY => {
                 let fired = STATE.with(|cell| {
                     let guard = cell.borrow();
                     let state = guard.as_ref()?;
@@ -1159,5 +1294,36 @@ mod tests {
         assert_eq!(status(&statuses, HotkeyAction::NewWindow).state, HotkeyState::Conflict);
         table.clear(&mut os);
         assert!(os.ours.is_empty());
+    }
+
+    #[test]
+    fn mouse_side_buttons_parse_format_and_bind_independently() {
+        let m4 = parse_combo("Mouse4").unwrap();
+        let m5 = parse_combo("Mouse5").unwrap();
+        assert_ne!(m4, m5);
+        assert_eq!(m4, Combo { modifiers: 0, vk: VK_XBUTTON1 });
+        assert_eq!(m5, Combo { modifiers: 0, vk: VK_XBUTTON2 });
+        assert_eq!(format_combo(&m4), "Mouse4");
+        assert_eq!(format_combo(&m5), "Mouse5");
+        assert_eq!(parse_combo("xbutton1"), Ok(m4));
+        assert_eq!(parse_combo("MB5"), Ok(m5));
+        assert_eq!(
+            format_combo(&parse_combo("shift+ctrl+mouse4").unwrap()),
+            "Ctrl+Shift+Mouse4"
+        );
+
+        let mut os = FakeOs::default();
+        let mut table = Table::default();
+        let mut map = empty_map();
+        map.classic_snip = "Mouse4".into();
+        map.capture_all = "Mouse5".into();
+        map.new_window = "Ctrl+Mouse4".into();
+        let statuses = table.apply(&mut os, &map);
+        assert_eq!(status(&statuses, HotkeyAction::ClassicSnip).state, HotkeyState::Registered);
+        assert_eq!(status(&statuses, HotkeyAction::CaptureAll).state, HotkeyState::Registered);
+        assert_eq!(status(&statuses, HotkeyAction::NewWindow).state, HotkeyState::Registered);
+        assert_eq!(table.probe(&mut os, "Mouse4"), HotkeyState::Registered);
+        assert_eq!(table.probe(&mut os, "Mouse5"), HotkeyState::Registered);
+        assert_eq!(table.probe(&mut os, "Alt+Mouse5"), HotkeyState::Unbound);
     }
 }
