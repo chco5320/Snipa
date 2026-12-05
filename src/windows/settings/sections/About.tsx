@@ -10,7 +10,7 @@ export function About() {
       <Group>
         <Row label="Version"><span className="mono selectable">{version}</span></Row>
         <Row label="Author"><span>Chase Cowan</span></Row>
-        <Row label="License" hint="Copyleft open-source. Forks and derivative works must remain open-source under GPL-3.0 and preserve copyright and attribution notices."><span>GPL-3.0</span></Row>
+        <Row label="License" hint="Source-available for noncommercial use. Sharing and modifying are allowed; commercial use needs a written license from the author."><span>PolyForm Noncommercial 1.0.0</span></Row>
         {PROJECT_URL && (
           <Row label="Project" hint="Source code, issues and build instructions.">
             <a href={PROJECT_URL} onClick={(e) => { e.preventDefault(); void api.openUrl(PROJECT_URL); }}>Open on GitHub</a>

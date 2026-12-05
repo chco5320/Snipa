@@ -406,7 +406,7 @@ describe('Settings: About', () => {
   it('shows the version from the bootstrap and the licence, and a project link only when one is set', async () => {
     await open('about');
     expect(screen.getByText('0.1.0-mock')).toBeInTheDocument();
-    expect(screen.getByText('GPL-3.0')).toBeInTheDocument();
+    expect(screen.getByText('PolyForm Noncommercial 1.0.0')).toBeInTheDocument();
     const link = screen.queryByRole('link', { name: 'Open on GitHub' });
     if (!PROJECT_URL) {
       expect(link).toBeNull();
