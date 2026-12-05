@@ -5,7 +5,7 @@ use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use super::state::CoreRef;
-use super::{classic, lifecycle, mcp_host, sessions, updater, webviews, winutil};
+use super::{classic, folder_actions, lifecycle, mcp_host, sessions, updater, webviews, winutil};
 use crate::ipc::*;
 use crate::win32::hotkeys;
 
@@ -206,8 +206,13 @@ pub async fn quit_app(core: Core<'_>) -> IpcResult<()> {
 }
 
 #[tauri::command]
-pub async fn open_settings(core: Core<'_>, tab: Option<String>) -> IpcResult<()> {
-    webviews::open_settings(&core, tab)?;
+pub async fn open_settings(core: Core<'_>, tab: Option<String>, folder: Option<String>) -> IpcResult<()> {
+    if let Some(dir) = folder.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let updated = core.settings.update(|s| s.touch_folder(dir, now_ms))?;
+        core.emit(EVT_SETTINGS, updated);
+    }
+    webviews::open_settings(&core, tab, folder)?;
     Ok(())
 }
 
@@ -528,6 +533,84 @@ pub async fn open_protocols_folder(core: Core<'_>) -> IpcResult<()> {
     winutil::open_path(&core.protocols.dir()).map_err(|e| IpcError::new("io", e.to_string()))
 }
 
+// ── Folder Actions ──────────────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn list_folders(core: Core<'_>) -> IpcResult<Vec<FolderEntry>> {
+    let known = core.settings.get().folders;
+    blocking(move || {
+        known
+            .into_iter()
+            .map(|k| {
+                let doc = folder_actions::read_doc(std::path::Path::new(&k.path));
+                FolderEntry {
+                    path: k.path,
+                    last_used: k.last_used,
+                    has_config: doc.exists,
+                    config: (doc.exists && doc.error.is_none()).then_some(doc.config),
+                    error: doc.error,
+                }
+            })
+            .collect()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn read_folder_config(path: String) -> IpcResult<FolderConfigDoc> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(IpcError::new("invalid", "Folder path is empty"));
+    }
+    blocking(move || folder_actions::read_doc(std::path::Path::new(&trimmed))).await
+}
+
+#[tauri::command]
+pub async fn save_folder_config(core: Core<'_>, path: String, config: FolderConfig, body: String) -> IpcResult<FolderConfigDoc> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(IpcError::new("invalid", "Folder path is empty"));
+    }
+    let char_count = body.chars().count();
+    if char_count > folder_actions::MAX_BODY_CHARS {
+        return Err(IpcError::new(
+            "invalid",
+            format!("Folder context exceeds {} characters ({char_count}).", folder_actions::MAX_BODY_CHARS),
+        ));
+    }
+    let dir = trimmed.clone();
+    let doc = blocking(move || folder_actions::save(std::path::Path::new(&dir), config, &body))
+        .await?
+        .map_err(|e| IpcError::new("io", format!("{e:#}")))?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let updated = core.settings.update(|s| s.touch_folder(&trimmed, now_ms))?;
+    core.emit(EVT_SETTINGS, updated);
+    Ok(doc)
+}
+
+#[tauri::command]
+pub async fn create_folder_config(core: Core<'_>, path: String) -> IpcResult<FolderConfigDoc> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(IpcError::new("invalid", "Folder path is empty"));
+    }
+    let dir = trimmed.clone();
+    let doc = blocking(move || folder_actions::create(std::path::Path::new(&dir)))
+        .await?
+        .map_err(|e| IpcError::new("io", format!("{e:#}")))?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let updated = core.settings.update(|s| s.touch_folder(&trimmed, now_ms))?;
+    core.emit(EVT_SETTINGS, updated);
+    Ok(doc)
+}
+
+#[tauri::command]
+pub async fn forget_folder(core: Core<'_>, path: String) -> IpcResult<()> {
+    let updated = core.settings.update(|s| s.forget_folder(&path))?;
+    core.emit(EVT_SETTINGS, updated);
+    Ok(())
+}
+
 // ── History ─────────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -730,6 +813,11 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         delete_protocol,
         reset_protocol,
         open_protocols_folder,
+        list_folders,
+        read_folder_config,
+        save_folder_config,
+        create_folder_config,
+        forget_folder,
         list_history,
         delete_history_item,
         purge_history,

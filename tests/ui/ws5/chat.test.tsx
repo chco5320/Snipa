@@ -499,6 +499,33 @@ describe('Header', () => {
     await openLive([capture(1), answer(2, 'Done.')]);
     expect(document.querySelector<HTMLElement>('.chat')!.style.getPropertyValue('--panel-alpha')).toBe('0.6');
   });
+
+  it('shows Folder Actions disabled first when no folder is assigned', async () => {
+    await openLive([capture(1)], { saveDir: null });
+    fireEvent.click(button('Set capture folder'));
+    const items = screen.getAllByRole('menuitem');
+    expect(items.length).toBeGreaterThanOrEqual(2);
+    expect(items[0].textContent).toContain('Folder Actions');
+    expect(items[0].textContent).toContain('Choose a folder first');
+    expect((items[0] as HTMLButtonElement).disabled).toBe(true);
+    expect(items[1].textContent).toContain('Choose folder');
+  });
+
+  it('orders Folder menu items and opens Settings on Folders when saveDir is set', async () => {
+    const saveDir = 'C:\\Users\\you\\Documents\\Receipts';
+    await openLive([capture(1)], { saveDir });
+    fireEvent.click(button(/^Capture folder:/));
+    const items = screen.getAllByRole('menuitem');
+    expect(items.map((el) => el.textContent?.trim())).toEqual([
+      'Folder Actions',
+      'Change folder…',
+      'Open in Explorer',
+      'Clear folder',
+    ]);
+    expect((items[0] as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(items[0]);
+    expect(callsTo('open_settings')).toEqual([{ tab: 'folders', folder: saveDir }]);
+  });
 });
 
 describe('Tiny and collapsed', () => {

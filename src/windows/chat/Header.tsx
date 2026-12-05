@@ -1,6 +1,6 @@
 /** Chat panel header: the drag region, the Window's identity, and the panel's actions and pickers. */
 import { type FormEvent, useEffect, useState } from 'react';
-import { Camera, Clipboard, Copy, Cpu, FileDown, FileText, Folder, FolderOpen, MessageSquarePlus, NotebookPen, PanelRightClose, Scaling, ScrollText, Share2, Webhook, X } from 'lucide-react';
+import { Camera, ChevronRight, Clipboard, Copy, Cpu, FileDown, FileText, Folder, FolderOpen, MessageSquarePlus, NotebookPen, PanelRightClose, Scaling, ScrollText, Share2, SlidersHorizontal, Webhook, X } from 'lucide-react';
 import { api, on } from '../../lib/ipc';
 import type { AiWindowInfo, ModelChoice, PanelSize, ProtocolInfo, ProviderId, ProviderStatus, SendTo, Settings } from '../../lib/types';
 import { Button, IconButton, Spinner } from '../../ui/kit';
@@ -184,6 +184,16 @@ export function Header({ title, color, generating, live, settings, panelSize, pr
             onClose={close}
           >
             {live.saveDir && <p className="menu-note mono">{live.saveDir}</p>}
+            <MenuItem
+              icon={<SlidersHorizontal {...ICON} />}
+              disabled={!live.saveDir}
+              hint={live.saveDir ? <ChevronRight size={14} strokeWidth={2} aria-hidden="true" /> : 'Choose a folder first'}
+              onSelect={pick(() => {
+                if (live.saveDir) void api.openSettings('folders', live.saveDir);
+              })}
+            >
+              Folder Actions
+            </MenuItem>
             <MenuItem
               icon={<Folder {...ICON} />}
               onSelect={pick(() => {

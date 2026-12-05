@@ -17,6 +17,8 @@ pub const MAX_WINDOWS: usize = 5;
 pub const PROXIMITY_PX: i32 = 24;
 /// PRD §3.2 default pastel palette, Window 1 through Window 5.
 pub const DEFAULT_PALETTE: [&str; MAX_WINDOWS] = ["#9ccbf2", "#7fc8a0", "#c5b3f0", "#f2c19c", "#f0a3b8"];
+/// Maximum number of recently used capture folders retained in settings.
+pub const MAX_KNOWN_FOLDERS: usize = 50;
 
 // ---------------------------------------------------------------------------------------------
 // Event names (Rust -> every webview, via `AppHandle::emit`)
@@ -604,6 +606,86 @@ pub struct IslandState {
     pub collapsed: bool,
 }
 
+// ---------------------------------------------------------------------------------------------
+// Folder Actions (`snipa.md` per capture folder)
+// ---------------------------------------------------------------------------------------------
+
+/// A folder a Window has captured into or opened in Settings -> Folders.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct KnownFolder {
+    pub path: String,
+    #[ts(type = "number")]
+    pub last_used: i64,
+}
+
+/// Which capture steps run when a Window points at a folder with `snipa.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct FolderActions {
+    pub snip: bool,
+    pub text: bool,
+    pub redact: bool,
+}
+
+/// Parsed frontmatter configuration for a folder (`snipa.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct FolderConfig {
+    pub actions: FolderActions,
+    pub ai: bool,
+}
+
+impl FolderConfig {
+    /// True when at least one capture step or AI is turned on.
+    pub fn is_active(&self) -> bool {
+        self.actions.snip || self.actions.text || self.actions.redact || self.ai
+    }
+}
+
+/// Summary of a known folder and its `snipa.md` status for Settings and MCP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FolderEntry {
+    pub path: String,
+    #[ts(type = "number")]
+    pub last_used: i64,
+    pub has_config: bool,
+    pub config: Option<FolderConfig>,
+    pub error: Option<String>,
+}
+
+/// Full contents of `<folder>/snipa.md` for the Settings -> Folders editor and MCP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FolderConfigDoc {
+    pub path: String,
+    pub exists: bool,
+    pub config: FolderConfig,
+    pub body: String,
+    pub error: Option<String>,
+    #[ts(type = "number")]
+    pub modified_at: i64,
+}
+
+/// Canonical lookup key for deduplicating Windows folder paths.
+pub fn normalize_folder_key(path: &str) -> String {
+    let mut s = path.trim().replace('/', "\\");
+    while s.ends_with('\\') {
+        let bytes = s.as_bytes();
+        if s.len() == 1 || (s.len() == 3 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()) {
+            break;
+        }
+        s.pop();
+    }
+    s.to_ascii_lowercase()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
@@ -637,6 +719,8 @@ pub struct Settings {
     pub send_to: SendTo,
     pub send_to_config: SendToConfig,
     pub island: IslandState,
+    /// Recently used capture folders (non-secret paths, max `MAX_KNOWN_FOLDERS`).
+    pub folders: Vec<KnownFolder>,
     /// Set after the first-run hotkey conflict scan has chosen free bindings.
     pub first_run_done: bool,
 }
@@ -669,6 +753,7 @@ impl Default for Settings {
             send_to: SendTo::Clipboard,
             send_to_config: SendToConfig::default(),
             island: IslandState::default(),
+            folders: Vec::new(),
             first_run_done: false,
         }
     }
@@ -707,6 +792,50 @@ impl Settings {
         if self.default_protocol.trim().is_empty() {
             self.default_protocol = defaults.default_protocol;
         }
+        let mut deduped: std::collections::HashMap<String, KnownFolder> = std::collections::HashMap::new();
+        for mut folder in std::mem::take(&mut self.folders) {
+            folder.path = folder.path.trim().to_string();
+            if folder.path.is_empty() {
+                continue;
+            }
+            let key = normalize_folder_key(&folder.path);
+            match deduped.get_mut(&key) {
+                Some(existing) if folder.last_used > existing.last_used => *existing = folder,
+                Some(_) => {}
+                None => {
+                    deduped.insert(key, folder);
+                }
+            }
+        }
+        let mut folders: Vec<KnownFolder> = deduped.into_values().collect();
+        folders.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| a.path.cmp(&b.path)));
+        folders.truncate(MAX_KNOWN_FOLDERS);
+        self.folders = folders;
+    }
+
+    /// Record or refresh a folder in `folders` and keep the list sanitized.
+    pub fn touch_folder(&mut self, path: &str, now_ms: i64) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = normalize_folder_key(trimmed);
+        if let Some(existing) = self.folders.iter_mut().find(|f| normalize_folder_key(&f.path) == key) {
+            existing.path = trimmed.to_string();
+            existing.last_used = now_ms;
+        } else {
+            self.folders.push(KnownFolder { path: trimmed.to_string(), last_used: now_ms });
+        }
+        self.sanitize();
+    }
+
+    /// Remove a folder from the saved list (never touches files on disk).
+    pub fn forget_folder(&mut self, path: &str) {
+        let key = normalize_folder_key(path);
+        if key.is_empty() {
+            return;
+        }
+        self.folders.retain(|f| normalize_folder_key(&f.path) != key);
     }
 
     /// The provider + model a Window in `slot` (1..=5) uses when it has no explicit override.
@@ -1411,5 +1540,31 @@ mod tests {
         assert_eq!(s.theme, Theme::Light);
         assert_eq!(s.quick_context.plan, ContextPlan::Append);
         assert!(s.quick_context.enabled);
+        assert!(s.folders.is_empty());
+    }
+
+    #[test]
+    fn sanitize_dedups_sorts_and_caps_known_folders() {
+        let mut s = Settings::default();
+        s.folders = vec![
+            KnownFolder { path: "   ".into(), last_used: 999 },
+            KnownFolder { path: "C:\\Notes\\".into(), last_used: 10 },
+            KnownFolder { path: "c:/notes".into(), last_used: 25 },
+            KnownFolder { path: "C:\\".into(), last_used: 5 },
+        ];
+        for i in 0..60 {
+            s.folders.push(KnownFolder { path: format!("D:\\Folder{i:02}"), last_used: 100 + i });
+        }
+        s.sanitize();
+        assert_eq!(s.folders.len(), MAX_KNOWN_FOLDERS);
+        assert_eq!(s.folders[0], KnownFolder { path: "D:\\Folder59".into(), last_used: 159 });
+        assert!(!s.folders.iter().any(|f| f.path.trim().is_empty()));
+
+        let mut dup = Settings::default();
+        dup.touch_folder("C:\\Notes\\", 100);
+        dup.touch_folder("c:/notes", 200);
+        assert_eq!(dup.folders, vec![KnownFolder { path: "c:/notes".into(), last_used: 200 }]);
+        dup.forget_folder("C:\\NOTES");
+        assert!(dup.folders.is_empty());
     }
 }

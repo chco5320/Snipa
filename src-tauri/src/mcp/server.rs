@@ -36,7 +36,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::imaging::EncodedImage;
-use crate::ipc::{AiWindowInfo, Snip, MAX_WINDOWS};
+use crate::ipc::{AiWindowInfo, FolderConfigDoc, FolderEntry, Snip, MAX_WINDOWS};
 use crate::mcp::export::is_loopback_url;
 
 /// What the server needs from the app. Implemented in `app`; faked in tests.
@@ -47,8 +47,13 @@ pub trait McpHost: Send + Sync {
     async fn capture_window(&self, id: u8) -> Result<EncodedImage, String>;
     /// The most recent classic snip and its PNG.
     async fn get_last_snip(&self) -> Option<(Snip, EncodedImage)>;
+    /// Known capture folders and their Folder Actions settings.
+    async fn list_folders(&self) -> Vec<FolderEntry>;
+    /// Read a folder's `snipa.md` config and Markdown context body.
+    async fn get_folder_context(&self, path: &str) -> Result<FolderConfigDoc, String>;
     /// Ask the user to approve `tool` (the explicit approval toggle). Called before
-    /// `capture_window` and `get_last_snip` when approval is required; `list_windows` never asks.
+    /// `capture_window` and `get_last_snip` when approval is required; `list_windows`,
+    /// `list_folders`, and `get_folder_context` never ask.
     async fn approve(&self, tool: &str, detail: &str) -> bool;
 }
 
@@ -62,6 +67,8 @@ pub const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26"
 pub const TOOL_LIST_WINDOWS: &str = "list_windows";
 pub const TOOL_CAPTURE_WINDOW: &str = "capture_window";
 pub const TOOL_GET_LAST_SNIP: &str = "get_last_snip";
+pub const TOOL_LIST_FOLDERS: &str = "list_folders";
+pub const TOOL_GET_FOLDER_CONTEXT: &str = "get_folder_context";
 
 const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
@@ -87,8 +94,10 @@ const BRIDGE_DRAIN: Duration = Duration::from_secs(10);
 
 const INSTRUCTIONS: &str = "Snipa is a screen snipping tool running on the user's Windows PC. \
 Use list_windows to see the screen regions (AI Windows) the user has marked, capture_window to \
-get a fresh screenshot of one of them, and get_last_snip for the most recent manual snip. \
-Captures can require the user's approval on screen, so a call may take a while or be declined.";
+get a fresh screenshot of one of them, get_last_snip for the most recent manual snip, \
+list_folders to list known capture folders and their Folder Actions settings, and \
+get_folder_context to read a folder's snipa.md configuration and Markdown context. \
+Captures can require the user's approval on screen, so a capture call may take a while or be declined.";
 
 struct Shared {
     token: String,
@@ -593,6 +602,32 @@ fn tool_definitions() -> Value {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
+        {
+            "name": TOOL_LIST_FOLDERS,
+            "title": "List Snipa capture folders",
+            "description": "List known capture folders, whether snipa.md exists in each, and their Folder Actions settings \
+                (actions and ai flag). Read-only and needs no approval.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        },
+        {
+            "name": TOOL_GET_FOLDER_CONTEXT,
+            "title": "Get folder context",
+            "description": "Read the parsed snipa.md Folder Actions configuration and Markdown context body for a folder path. \
+                Read-only and needs no approval.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Folder path as reported by list_folders.",
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": false,
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        },
     ])
 }
 
@@ -656,6 +691,51 @@ async fn call_tool(shared: &Shared, params: &Map<String, Value>) -> Result<Value
                     json!({ "content": [text_content(summary), image_content(&image)], "isError": false })
                 }
                 None => tool_error("No snips have been taken yet."),
+            }
+        }
+        TOOL_LIST_FOLDERS => {
+            let entries = host.list_folders().await;
+            let folders: Vec<Value> = entries
+                .into_iter()
+                .map(|e| {
+                    let mut item = json!({
+                        "path": e.path,
+                        "lastUsed": e.last_used,
+                        "hasConfig": e.has_config,
+                        "actions": e.config.map(|c| json!(c.actions)).unwrap_or(Value::Null),
+                        "ai": e.config.map(|c| json!(c.ai)).unwrap_or(Value::Null),
+                    });
+                    if let Some(err) = e.error {
+                        item["error"] = json!(err);
+                    }
+                    item
+                })
+                .collect();
+            let payload = json!({ "folders": folders });
+            let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+            json!({ "content": [text_content(text)], "structuredContent": payload, "isError": false })
+        }
+        TOOL_GET_FOLDER_CONTEXT => {
+            let Some(path) = arguments.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+                return Ok(tool_error("Invalid arguments: \"path\" must be a non-empty folder path."));
+            };
+            match host.get_folder_context(path).await {
+                Ok(doc) => {
+                    if !doc.exists {
+                        return Ok(tool_error(format!("No snipa.md found in {path}.")));
+                    }
+                    if let Some(err) = doc.error {
+                        return Ok(tool_error(format!("Malformed snipa.md in {path}: {err}")));
+                    }
+                    let payload = json!({
+                        "path": doc.path,
+                        "config": doc.config,
+                        "body": doc.body,
+                    });
+                    let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+                    json!({ "content": [text_content(text)], "structuredContent": payload, "isError": false })
+                }
+                Err(reason) => tool_error(reason),
             }
         }
         other => return Err(RpcError::rpc(INVALID_PARAMS, format!("Unknown tool: {other}"))),
@@ -980,12 +1060,13 @@ mod tests {
     fn tool_definitions_have_object_schemas() {
         let tools = tool_definitions();
         let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, [TOOL_LIST_WINDOWS, TOOL_CAPTURE_WINDOW, TOOL_GET_LAST_SNIP]);
+        assert_eq!(names, [TOOL_LIST_WINDOWS, TOOL_CAPTURE_WINDOW, TOOL_GET_LAST_SNIP, TOOL_LIST_FOLDERS, TOOL_GET_FOLDER_CONTEXT]);
         for tool in tools.as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert!(tool["description"].as_str().unwrap().len() > 40);
         }
         assert_eq!(tools[1]["inputSchema"]["required"], json!(["id"]));
         assert_eq!(tools[1]["inputSchema"]["properties"]["id"]["maximum"], json!(5));
+        assert_eq!(tools[4]["inputSchema"]["required"], json!(["path"]));
     }
 }

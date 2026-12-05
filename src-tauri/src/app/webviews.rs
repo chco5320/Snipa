@@ -564,20 +564,37 @@ fn open_app_window(core: &Core, label: &str, query: String, title: &str, size: (
     Ok(())
 }
 
-pub fn open_settings(core: &Core, tab: Option<String>) -> anyhow::Result<()> {
-    let tab = tab.unwrap_or_default();
+fn percent_encode(input: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+pub fn open_settings(core: &Core, tab: Option<String>, folder: Option<String>) -> anyhow::Result<()> {
+    let tab = tab.unwrap_or_default().replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "");
+    let folder = folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
+    let mut query = format!("view=settings&tab={tab}");
+    if let Some(ref folder) = folder {
+        query.push_str("&folder=");
+        query.push_str(&percent_encode(folder));
+    }
     if let Some(existing) = core.app.get_webview_window(SETTINGS) {
-        // Already open: bring it forward and switch tab by reloading its route.
-        if !tab.is_empty() {
-            let _ = existing.eval(format!(
-                "if(!location.search.includes('tab={tab}')){{location.search='?view=settings&tab={tab}'}}",
-                tab = tab.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "")
-            ));
+        // Already open: bring it forward and switch tab/folder by reloading its route.
+        if !tab.is_empty() || folder.is_some() {
+            let target = serde_json::to_string(&format!("?{query}"))?;
+            let _ = existing.eval(format!("if(location.search!=={target}){{location.search={target}}}"));
         }
         show(&existing, true);
         return Ok(());
     }
-    open_app_window(core, SETTINGS, format!("view=settings&tab={tab}"), "Snipa settings", SETTINGS_SIZE, (720.0, 480.0))
+    open_app_window(core, SETTINGS, query, "Snipa settings", SETTINGS_SIZE, (720.0, 480.0))
 }
 
 pub fn open_editor(core: &Core, snip_id: i64) -> anyhow::Result<()> {

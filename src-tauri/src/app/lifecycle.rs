@@ -28,6 +28,21 @@ pub async fn apply_settings(core: &CoreRef, mut new: Settings) -> IpcResult<Sett
     new.recording.cap = old.recording.cap.clone();
     new.recording.permission = old.recording.permission;
     new.first_run_done = old.first_run_done;
+    new.folders = old.folders.clone();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let touched_dirs: Vec<String> = new
+        .window_presets
+        .iter()
+        .enumerate()
+        .filter_map(|(index, preset)| {
+            let dir = preset.save_dir.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            let prev = old.window_presets.get(index).and_then(|p| p.save_dir.as_deref()).map(str::trim);
+            (prev != Some(dir)).then(|| dir.to_string())
+        })
+        .collect();
+    for dir in touched_dirs {
+        new.touch_folder(&dir, now_ms);
+    }
     let saved = core.settings.set(new)?;
 
     if saved.hotkeys != old.hotkeys {

@@ -4,8 +4,9 @@
  * lets tests override any command with `setMockHandler` and deliver events with `mockEmitLocal`.
  */
 import type {
-  AiWindowInfo, Bootstrap, DialogRequest, HistoryItem, HotkeyStatus, PanelState, ProtocolInfo,
-  ProviderStatus, QuickContextEvent, Settings, Snip, Thread, ToastPayload, Turn,
+  AiWindowInfo, Bootstrap, DialogRequest, FolderConfig, FolderConfigDoc, FolderEntry, HistoryItem,
+  HotkeyStatus, PanelState, ProtocolInfo, ProviderStatus, QuickContextEvent, Settings, Snip, Thread,
+  ToastPayload, Turn,
 } from './types';
 
 type Handler = (args: Record<string, unknown>) => unknown;
@@ -57,6 +58,7 @@ export function defaultSettings(): Settings {
     sendTo: 'clipboard',
     sendToConfig: { fileDir: '', obsidianNote: '' },
     island: { x: null, y: null, width: null, height: null, collapsed: false },
+    folders: [],
     firstRunDone: true,
   };
 }
@@ -84,6 +86,16 @@ const PROVIDERS: ProviderStatus[] = [
   { id: 'cli_bridge', label: 'CLI bridge', hasKey: false, ready: false, supportsVideo: false, note: 'Off' },
 ];
 
+const STARTER_FOLDER_BODY = '<!-- Snipa folder settings. Edit in Snipa > Settings > Folders or here. Agents may read this file. -->\n';
+
+function defaultFolderConfig(): FolderConfig {
+  return { actions: { snip: true, text: false, redact: false }, ai: false };
+}
+
+function emptyFolderDoc(path: string): FolderConfigDoc {
+  return { path, exists: false, config: { actions: { snip: false, text: false, redact: false }, ai: false }, body: '', error: null, modifiedAt: 0 };
+}
+
 /** Mutable mock state. Tests may reach in and edit it before rendering. */
 export const mockState = {
   settings: defaultSettings(),
@@ -94,6 +106,8 @@ export const mockState = {
   hotkeys: [] as HotkeyStatus[],
   protocols: PROTOCOLS.map((p) => ({ ...p })),
   protocolText: new Map<string, string>(PROTOCOLS.map((p) => [p.name, `# ${p.title}\n\nAnswer first, in one to three lines.\n`])),
+  folders: [] as FolderEntry[],
+  folderDocs: new Map<string, FolderConfigDoc>(),
   providers: PROVIDERS.map((p) => ({ ...p })),
   secrets: new Set<string>(['gemini']),
   quickContext: new Map<number, QuickContextEvent>(),
@@ -132,6 +146,8 @@ export function resetMock(): void {
   mockState.snips.clear();
   mockState.history = [];
   mockState.hotkeys = [];
+  mockState.folders = [];
+  mockState.folderDocs.clear();
   mockState.secrets = new Set(['gemini']);
   mockState.quickContext.clear();
   mockState.toast = null;
@@ -144,6 +160,20 @@ export function resetMock(): void {
 
 const reject = (code: string, message: string) => Promise.reject({ code, message });
 const emitWindows = () => mockEmitLocal('snipa://windows', mockState.windows.map((w) => ({ ...w })));
+
+function touchMockFolder(path: string, doc?: FolderConfigDoc): FolderEntry {
+  const existing = mockState.folders.find((f) => f.path.toLowerCase() === path.toLowerCase());
+  const d = doc ?? mockState.folderDocs.get(path) ?? emptyFolderDoc(path);
+  const entry: FolderEntry = {
+    path: existing?.path ?? path,
+    lastUsed: Date.now(),
+    hasConfig: d.exists,
+    config: d.exists && !d.error ? d.config : null,
+    error: d.error,
+  };
+  mockState.folders = [entry, ...mockState.folders.filter((f) => f.path.toLowerCase() !== path.toLowerCase())];
+  return entry;
+}
 
 const defaults: Record<string, Handler> = {
   get_bootstrap: (): Bootstrap => ({
@@ -240,6 +270,44 @@ const defaults: Record<string, Handler> = {
   delete_protocol: ({ name }) => {
     mockState.protocols = mockState.protocols.filter((p) => p.name !== name || p.builtin);
     mockEmitLocal('snipa://protocols', mockState.protocols);
+  },
+  open_settings: ({ folder }) => {
+    if (typeof folder === 'string' && folder.trim()) touchMockFolder(folder.trim());
+  },
+  list_folders: () => mockState.folders.map((f) => {
+    const doc = mockState.folderDocs.get(f.path);
+    return doc ? { ...f, hasConfig: doc.exists, config: doc.exists && !doc.error ? doc.config : null, error: doc.error } : f;
+  }),
+  read_folder_config: ({ path }) => {
+    const p = String(path ?? '').trim();
+    return mockState.folderDocs.get(p) ?? emptyFolderDoc(p);
+  },
+  create_folder_config: ({ path }) => {
+    const p = String(path ?? '').trim();
+    const existing = mockState.folderDocs.get(p);
+    if (existing?.exists) {
+      if (existing.error) return reject('io', existing.error);
+      return existing;
+    }
+    const doc: FolderConfigDoc = { path: p, exists: true, config: defaultFolderConfig(), body: STARTER_FOLDER_BODY, error: null, modifiedAt: Date.now() };
+    mockState.folderDocs.set(p, doc);
+    touchMockFolder(p, doc);
+    return doc;
+  },
+  save_folder_config: ({ path, config, body }) => {
+    const p = String(path ?? '').trim();
+    const text = String(body ?? '');
+    if ([...text].length > 8000) return reject('invalid', 'Folder context exceeds 8000 characters.');
+    const existing = mockState.folderDocs.get(p);
+    if (existing?.exists && existing.error) return reject('io', `Cannot overwrite malformed snipa.md: ${existing.error}`);
+    const doc: FolderConfigDoc = { path: p, exists: true, config: config as FolderConfig, body: text, error: null, modifiedAt: Date.now() };
+    mockState.folderDocs.set(p, doc);
+    touchMockFolder(p, doc);
+    return doc;
+  },
+  forget_folder: ({ path }) => {
+    const p = String(path ?? '').trim().toLowerCase();
+    mockState.folders = mockState.folders.filter((f) => f.path.toLowerCase() !== p);
   },
   list_history: () => mockState.history,
   delete_history_item: ({ kind, id }) => void (mockState.history = mockState.history.filter((h) => !(h.kind === kind && h.id === id))),

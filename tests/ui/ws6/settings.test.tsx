@@ -33,6 +33,7 @@ describe('Settings window', () => {
   const SECTIONS: Array<[string, string, RegExp]> = [
     ['general', 'General', /How Snipa looks/],
     ['windows', 'Windows', /colour of each Window/],
+    ['folders', 'Folders', /snipa\.md/],
     ['hotkeys', 'Hotkeys', /Global shortcuts work from any app/],
     ['providers', 'AI providers', /Windows Credential Manager/],
     ['protocols', 'Protocols', /short Markdown instruction/],

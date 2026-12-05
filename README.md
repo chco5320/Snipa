@@ -103,6 +103,16 @@ Edit them in any editor; Snipa picks up changes as you save. Five are built in: 
 (the default: a one to three line answer first), `explain`, `extract-table`, `fix-error` and
 `translate`. Choose one globally or per Window.
 
+## Folder Actions
+
+Assign a folder to a Window and add a `snipa.md` file inside it (via the Window's Folder menu →
+**Folder Actions**, or **Settings → Folders**). When `snipa.md` is active, captures into that
+folder follow its frontmatter flags (`snip`, `text`, `redact`, `ai`) and write at most one new file
+per capture (`snip-NNNN.png` for image-only captures, or `snip-NNNN.md` with optional inline image,
+recognized text under `## Text`, and AI answer under `## Answer`), skipping the default Window
+image copy. The Markdown body of `snipa.md` (up to 8,000 characters) is appended to that Window's
+protocol as folder context for AI calls.
+
 ## Privacy
 
 * **Explicit trigger only.** Snipa reads the screen when you capture, snip or record, and at no
@@ -129,6 +139,8 @@ Off by default. Turn it on in **Settings → Connections** to let a local agent 
 | `list_windows` | The open Windows and their rectangles |
 | `capture_window` | A fresh image of one Window (no model call) |
 | `get_last_snip` | The most recent classic snip |
+| `list_folders` | Known folders and their `snipa.md` status (read-only, no approval) |
+| `get_folder_context` | Parsed `snipa.md` frontmatter and body for a folder (read-only, no approval) |
 
 The server listens on loopback only, requires a bearer token, and (unless you turn approval off)
 asks you before each capture. For clients that speak stdio, run `snipa.exe --mcp-stdio`: it

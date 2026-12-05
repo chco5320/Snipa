@@ -77,17 +77,65 @@ pub fn find_pii(ocr: &OcrResult) -> Vec<Redaction> {
     found
 }
 
+/// Black out every PII span from an already-computed `OcrResult` in `frame`. Returns how many
+/// regions were masked.
+pub fn redact_frame_with_ocr(frame: &mut Frame, ocr: &OcrResult) -> usize {
+    let rects: Vec<ImgRect> = find_pii(ocr).into_iter().map(|r| r.rect).collect();
+    if !rects.is_empty() {
+        frame.black_out(&rects);
+    }
+    rects.len()
+}
+
 /// OCR + `find_pii` + `Frame::black_out` in one step. Returns how many regions were masked.
 /// Used for the optional pre-send auto-redaction.
 ///
 /// Fails when no OCR language pack is installed: a caller that promised the user redaction
 /// must not upload an unchecked image.
 pub fn redact_frame(frame: &mut Frame) -> anyhow::Result<usize> {
-    let rects: Vec<ImgRect> = find_pii(&recognize(frame)?).into_iter().map(|r| r.rect).collect();
-    if !rects.is_empty() {
-        frame.black_out(&rects);
+    let ocr = recognize(frame)?;
+    Ok(redact_frame_with_ocr(frame, &ocr))
+}
+
+/// Replace emails, phone numbers, and credit-card numbers in recognized text using the same
+/// PII patterns as image redaction (line by line, without using image bounding boxes).
+pub fn redact_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for segment in text.split_inclusive('\n') {
+        let (line, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = segment.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (segment, "")
+        };
+        let matches = pii_spans(line);
+        if matches.is_empty() {
+            out.push_str(line);
+        } else {
+            let mut cursor = 0;
+            for (kind, range) in matches {
+                if range.start < cursor {
+                    continue;
+                }
+                if range.start > cursor {
+                    out.push_str(&line[cursor..range.start]);
+                }
+                let replacement = match kind {
+                    PiiKind::Email => "[REDACTED: email]",
+                    PiiKind::Phone => "[REDACTED: phone]",
+                    PiiKind::CreditCard => "[REDACTED: card]",
+                };
+                out.push_str(replacement);
+                cursor = range.end;
+            }
+            if cursor < line.len() {
+                out.push_str(&line[cursor..]);
+            }
+        }
+        out.push_str(ending);
     }
-    Ok(rects.len())
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -935,5 +983,15 @@ mod tests {
                 times[2]
             );
         }
+    }
+
+    #[test]
+    fn redact_text_masks_emails_phones_and_cards_line_by_line() {
+        let input = "Reach maria.keller@example.com or (415) 555-2671.\r\nCard: 4012 8888 8888 1881 exp 12/27\nClean line 1234";
+        let expected = "Reach [REDACTED: email] or [REDACTED: phone].\r\nCard: [REDACTED: card] exp 12/27\nClean line 1234";
+        assert_eq!(redact_text(input), expected);
+        assert_eq!(redact_text(""), "");
+        assert_eq!(redact_text("No PII here: build 42, 100%"), "No PII here: build 42, 100%");
+        assert_eq!(redact_text("Mail 4155552671@example.com or +44 20 7946 0958"), "Mail [REDACTED: email] or [REDACTED: phone]");
     }
 }

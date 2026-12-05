@@ -27,11 +27,13 @@ pub type CoreRef = Arc<Core>;
 
 /// The capture a Quick-Context box refers to (PRD §5.4: Plan B re-sends this exact capture,
 /// which is the stored media of `user_turn_id`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct CaptureCtx {
     pub thread_id: i64,
     pub user_turn_id: i64,
     pub answer_turn_id: i64,
+    pub folder_context: Option<String>,
+    pub folder_output: Option<std::path::PathBuf>,
 }
 
 /// A running Quick-Context box.

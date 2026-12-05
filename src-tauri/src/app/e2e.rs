@@ -277,7 +277,7 @@ async fn dispatch(core: &CoreRef, body: &Value) -> IpcResult<Value> {
         "detect_pii" => done(classic::detect_pii(core, arg(body, "snipId")?).await?),
         "open_editor" => done(webviews::open_editor(core, arg(body, "snipId")?)?),
         "pin" => done(classic::pin_snip(core, arg(body, "snipId")?)?),
-        "open_settings" => done(webviews::open_settings(core, arg(body, "tab")?)?),
+        "open_settings" => done(webviews::open_settings(core, arg(body, "tab")?, arg::<Option<String>>(body, "folder").ok().flatten())?),
         "minimize" => {
             lifecycle::minimize(core);
             Ok(Value::Null)

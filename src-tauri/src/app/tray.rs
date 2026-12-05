@@ -47,7 +47,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 }
             }),
             "settings" => run(app, |core| async move {
-                let _ = webviews::open_settings(&core, None);
+                let _ = webviews::open_settings(&core, None, None);
             }),
             "quit" => run(app, |core| async move { lifecycle::quit(&core).await }),
             _ => {}

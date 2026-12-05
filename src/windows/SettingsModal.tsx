@@ -4,12 +4,13 @@
  * `settings/sections/`.
  */
 import { type KeyboardEvent, useMemo, useRef, useState } from 'react';
-import { AppWindow, Bot, FileText, History as HistoryIcon, Info, Keyboard, Plug, Scissors, Settings as SettingsIcon, ShieldCheck, Video, X } from 'lucide-react';
+import { AppWindow, Bot, FileText, FolderCog, History as HistoryIcon, Info, Keyboard, Plug, Scissors, Settings as SettingsIcon, ShieldCheck, Video, X } from 'lucide-react';
 import { viewParams } from '../lib/ipc';
 import { IconButton, Spinner } from '../ui/kit';
 import { About } from './settings/sections/About';
 import { Classic } from './settings/sections/Classic';
 import { Connections } from './settings/sections/Connections';
+import { Folders } from './settings/sections/Folders';
 import { General } from './settings/sections/General';
 import { History } from './settings/sections/History';
 import { Hotkeys } from './settings/sections/Hotkeys';
@@ -25,6 +26,7 @@ import './settings/settings.css';
 const SECTIONS = [
   { id: 'general', label: 'General', icon: SettingsIcon, view: General },
   { id: 'windows', label: 'Windows', icon: AppWindow, view: WindowsSection },
+  { id: 'folders', label: 'Folders', icon: FolderCog, view: Folders },
   { id: 'hotkeys', label: 'Hotkeys', icon: Keyboard, view: Hotkeys },
   { id: 'providers', label: 'AI providers', icon: Bot, view: Providers },
   { id: 'protocols', label: 'Protocols', icon: FileText, view: Protocols },

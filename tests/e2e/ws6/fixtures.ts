@@ -82,6 +82,34 @@ export async function seed(page: Page, dataUrl: string): Promise<void> {
       s.protocolText.set('meeting-notes', '# Meeting notes\n\nList decisions first, then owners and dates.\n');
       s.protocolText.set('fast-answer', '# Fast answer\n\nAnswer in one to three lines, answer first.\n\n- Add at most three bullets of why, only if they help.\n- Plain Markdown, no preamble.\n- If something cannot be read, say so instead of guessing.\n');
       s.settings.mcp.enabled = true;
+      const receiptsDir = 'C:\\Users\\you\\Documents\\Receipts';
+      const rawDir = 'C:\\Users\\you\\Pictures\\Raw';
+      const receiptsCfg = { actions: { snip: false, text: true, redact: true }, ai: true };
+      const emptyCfg = { actions: { snip: false, text: false, redact: false }, ai: false };
+      s.settings.folders = [
+        { path: receiptsDir, lastUsed: 200 },
+        { path: rawDir, lastUsed: 100 },
+      ];
+      s.folders = [
+        { path: receiptsDir, lastUsed: 200, hasConfig: true, config: receiptsCfg, error: null },
+        { path: rawDir, lastUsed: 100, hasConfig: false, config: null, error: null },
+      ];
+      s.folderDocs.set(receiptsDir, {
+        path: receiptsDir,
+        exists: true,
+        config: receiptsCfg,
+        body: 'Extract merchant, date, and total in USD.\n',
+        error: null,
+        modifiedAt: 1000,
+      });
+      s.folderDocs.set(rawDir, {
+        path: rawDir,
+        exists: false,
+        config: emptyCfg,
+        body: '',
+        error: null,
+        modifiedAt: 0,
+      });
       mock.setMockHandler('mcp_info', () => ({ running: true, port: 47813, url: 'http://127.0.0.1:47813/mcp', token: 'tok-0123456789abcdef', stdioCommand: 'snipa.exe --mcp-stdio' }));
       mock.setMockHandler('rebind_hotkey', ({ action, combo }) => {
         const id = JSON.stringify(action);

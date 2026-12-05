@@ -10,7 +10,9 @@ use parking_lot::Mutex;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use snipa_lib::imaging::EncodedImage;
-use snipa_lib::ipc::{AiWindowInfo, ClassicMode, PhysRect, ProviderId, SendTo, Snip, WindowKind, WindowStatus};
+use snipa_lib::ipc::{
+    AiWindowInfo, ClassicMode, FolderActions, FolderConfig, FolderConfigDoc, FolderEntry, PhysRect, ProviderId, SendTo, Snip, WindowKind, WindowStatus,
+};
 use snipa_lib::mcp::server::{bridge, generate_token, McpHost, McpServer, LATEST_PROTOCOL_VERSION, LEGACY_VERSIONS};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -30,6 +32,8 @@ struct FakeHost {
     captures: AtomicUsize,
     snip_reads: AtomicUsize,
     capture_error: Mutex<Option<String>>,
+    folders: Mutex<Vec<FolderEntry>>,
+    folder_docs: Mutex<std::collections::HashMap<String, FolderConfigDoc>>,
 }
 
 fn window(id: u8, rect: PhysRect) -> AiWindowInfo {
@@ -46,6 +50,7 @@ fn window(id: u8, rect: PhysRect) -> AiWindowInfo {
         provider: ProviderId::Gemini,
         model: "gemini-test".into(),
         send_to: SendTo::Clipboard,
+        save_dir: None,
         recording_remaining_ms: None,
         recording_total_ms: None,
         panel_open: false,
@@ -64,6 +69,38 @@ impl FakeHost {
             ocr_text: Some("Invoice total 42".into()),
             created_at: 1_796_393_702_000,
         };
+        let cfg = FolderConfig { actions: FolderActions { snip: true, text: true, redact: false }, ai: true };
+        let folders = vec![
+            FolderEntry { path: "C:\\Notes".into(), last_used: 200, has_config: true, config: Some(cfg), error: None },
+            FolderEntry { path: "C:\\Raw".into(), last_used: 100, has_config: false, config: None, error: None },
+        ];
+        let mut docs = std::collections::HashMap::new();
+        docs.insert(
+            "C:\\Notes".to_string(),
+            FolderConfigDoc {
+                path: "C:\\Notes".into(),
+                exists: true,
+                config: cfg,
+                body: "<!-- Snipa folder settings -->\nKeep markdown concise.\n".into(),
+                error: None,
+                modified_at: 1234,
+            },
+        );
+        docs.insert(
+            "C:\\Raw".to_string(),
+            FolderConfigDoc { path: "C:\\Raw".into(), exists: false, config: FolderConfig::default(), body: String::new(), error: None, modified_at: 0 },
+        );
+        docs.insert(
+            "C:\\Broken".to_string(),
+            FolderConfigDoc {
+                path: "C:\\Broken".into(),
+                exists: true,
+                config: FolderConfig::default(),
+                body: "---\nbad".into(),
+                error: Some("line 1: expected 'key: value'".into()),
+                modified_at: 500,
+            },
+        );
         Arc::new(Self {
             windows: vec![window(1, PhysRect::new(100, 100, 800, 600)), window(2, PhysRect::new(-1920, 40, 640, 480))],
             snip: Mutex::new(Some((snip, EncodedImage { mime: "image/png", bytes: SNIP_PNG.to_vec(), width: 320, height: 200 }))),
@@ -75,6 +112,8 @@ impl FakeHost {
             captures: AtomicUsize::new(0),
             snip_reads: AtomicUsize::new(0),
             capture_error: Mutex::new(None),
+            folders: Mutex::new(folders),
+            folder_docs: Mutex::new(docs),
         })
     }
     fn approvals(&self) -> Vec<(String, String)> {
@@ -98,6 +137,12 @@ impl McpHost for FakeHost {
     async fn get_last_snip(&self) -> Option<(Snip, EncodedImage)> {
         self.snip_reads.fetch_add(1, Ordering::SeqCst);
         self.snip.lock().clone()
+    }
+    async fn list_folders(&self) -> Vec<FolderEntry> {
+        self.folders.lock().clone()
+    }
+    async fn get_folder_context(&self, path: &str) -> Result<FolderConfigDoc, String> {
+        self.folder_docs.lock().get(path).cloned().ok_or_else(|| format!("Folder does not exist: {path}"))
     }
     async fn approve(&self, tool: &str, detail: &str) -> bool {
         /// Counts approvals whose request went away before the user answered.
@@ -210,7 +255,10 @@ async fn modern_session_discover_list_and_every_tool() {
     let (status, body) = s.modern(2, "tools/list", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     let tools = body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["list_windows", "capture_window", "get_last_snip"]);
+    assert_eq!(
+        tools.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["list_windows", "capture_window", "get_last_snip", "list_folders", "get_folder_context"]
+    );
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object" && t["description"].is_string()));
     assert_eq!(tools[1]["inputSchema"]["properties"]["id"]["type"], "integer");
     assert_eq!(body["result"]["resultType"], "complete");
@@ -245,6 +293,23 @@ async fn modern_session_discover_list_and_every_tool() {
     assert_eq!(image_bytes(&snip["content"][1]), SNIP_PNG);
     assert_eq!(s.host.approvals()[1].0, "get_last_snip");
     assert_eq!(s.host.snip_reads.load(Ordering::SeqCst), 1);
+
+    // list_folders and get_folder_context are read-only and never ask for approval.
+    let approvals_before = s.host.approvals().len();
+    let folders = s.call(6, "list_folders", json!({})).await;
+    assert_eq!(folders["isError"], false);
+    assert_eq!(folders["structuredContent"]["folders"].as_array().unwrap().len(), 2);
+    assert_eq!(folders["structuredContent"]["folders"][0]["path"], "C:\\Notes");
+    assert_eq!(folders["structuredContent"]["folders"][0]["hasConfig"], true);
+    assert_eq!(folders["structuredContent"]["folders"][0]["ai"], true);
+    assert_eq!(folders["structuredContent"]["folders"][1]["hasConfig"], false);
+
+    let ctx = s.call(7, "get_folder_context", json!({ "path": "C:\\Notes" })).await;
+    assert_eq!(ctx["isError"], false);
+    assert_eq!(ctx["structuredContent"]["config"]["actions"]["snip"], true);
+    assert_eq!(ctx["structuredContent"]["config"]["ai"], true);
+    assert!(ctx["structuredContent"]["body"].as_str().unwrap().contains("Keep markdown concise."));
+    assert_eq!(s.host.approvals().len(), approvals_before);
 }
 
 #[tokio::test]
@@ -281,7 +346,7 @@ async fn legacy_session_handshake_ping_list_and_every_tool() {
         async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
     };
     let body = with_version(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {} })).await;
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 5);
     assert!(body["result"].get("resultType").is_none(), "handshake-era results are left in their own shape");
 
     let call = |id: u64, name: &str, arguments: Value| {
@@ -376,8 +441,10 @@ async fn declined_approval_is_a_tool_error_and_nothing_is_captured() {
     assert_eq!(s.host.snip_reads.load(Ordering::SeqCst), 0, "the snip was not read");
     assert_eq!(s.host.approvals().iter().map(|(tool, _)| tool.as_str()).collect::<Vec<_>>(), ["capture_window", "get_last_snip"]);
 
-    // list_windows is still available and still does not ask.
+    // list_windows, list_folders, and get_folder_context are still available and never ask.
     assert_eq!(s.call(3, "list_windows", json!({})).await["isError"], false);
+    assert_eq!(s.call(4, "list_folders", json!({})).await["isError"], false);
+    assert_eq!(s.call(5, "get_folder_context", json!({ "path": "C:\\Notes" })).await["isError"], false);
     assert_eq!(s.host.approvals().len(), 2);
 }
 
@@ -403,6 +470,15 @@ async fn tool_problems_the_model_can_fix_are_tool_errors() {
     let none = s.call(4, "get_last_snip", json!({})).await;
     assert_eq!(none["isError"], true);
     assert_eq!(text_of(&none), "No snips have been taken yet.");
+
+    let missing_path = s.call(5, "get_folder_context", json!({})).await;
+    assert_eq!(missing_path["isError"], true);
+    let no_cfg = s.call(6, "get_folder_context", json!({ "path": "C:\\Raw" })).await;
+    assert_eq!(no_cfg["isError"], true);
+    assert!(text_of(&no_cfg).contains("No snipa.md found"));
+    let broken_cfg = s.call(7, "get_folder_context", json!({ "path": "C:\\Broken" })).await;
+    assert_eq!(broken_cfg["isError"], true);
+    assert!(text_of(&broken_cfg).contains("Malformed snipa.md"));
 }
 
 #[tokio::test]
@@ -736,7 +812,7 @@ async fn stdio_bridge_proxies_both_eras_and_cancels() {
     b.send(r#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"#).await;
     let listed = b.receive().await;
     assert_eq!(listed["id"], 11, "the notification and blank lines produced nothing");
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 5);
 
     // Garbage in: a parse error out, and the bridge keeps going.
     b.send("this is not json").await;

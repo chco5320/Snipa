@@ -2,8 +2,9 @@
 //! capture -> Quick-Context -> inference -> chat, and every `#[tauri::command]`.
 //!
 //! * `state`     the shared `Core`
-//! * `sessions`  AI Windows and the core loop
-//! * `classic`   classic snips, editor / pin / Ask AI operations
+//! * `sessions`       AI Windows and the core loop
+//! * `folder_actions` per-folder `snipa.md` config and single-file capture output
+//! * `classic`        classic snips, editor / pin / Ask AI operations
 //! * `webviews`  WebView2 window creation and placement
 //! * `lifecycle` settings application, island geometry, minimize / restore / quit, window events
 //! * `commands`  the IPC surface
@@ -16,6 +17,7 @@
 mod classic;
 mod commands;
 mod e2e;
+pub mod folder_actions;
 mod lifecycle;
 mod mcp_host;
 mod sessions;

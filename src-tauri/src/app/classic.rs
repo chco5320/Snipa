@@ -302,7 +302,7 @@ pub async fn ask_ai(core: &CoreRef, snip_id: i64) -> IpcResult<()> {
         NewTurn { role: Role::Assistant, kind: TurnKind::Answer, text: String::new(), media: Vec::new(), clip_path: None, status: TurnStatus::Pending, model: Some(model.clone()), parent_turn_id: None },
     )?;
     sessions::open_thread(core, thread_id)?;
-    sessions::start_generation(core, GenRequest { thread_id, window_id: None, answer_turn_id, provider, model, protocol, deliver: false, trigger: None });
+    sessions::start_generation(core, GenRequest { thread_id, window_id: None, answer_turn_id, provider, model, protocol, deliver: false, trigger: None, folder_context: None, folder_output: None });
     core.emit(EVT_THREAD, ThreadChanged { thread_id, window_id: None });
     core.emit(EVT_HISTORY, ());
     tracing::info!(snip = snip.id, thread_id, "ask ai");

@@ -8,7 +8,7 @@ use futures::StreamExt;
 use tauri::Manager;
 
 use super::state::{AiWindow, CaptureCtx, CoreRef, FreshRecording, Generation, PendingDialog, PendingSelection, QcState, RecordingRun, SelectionPurpose};
-use super::{classic, webviews, winutil};
+use super::{classic, folder_actions, webviews, winutil};
 use crate::imaging::{self, EncodedImage};
 use crate::inference::{self, CancellationToken, ChatTurn, InferenceRequest, Media, ProviderError, StreamDelta};
 use crate::ipc::*;
@@ -348,6 +348,7 @@ pub fn close_all_windows(core: &CoreRef) {
 
 pub fn patch_window(core: &CoreRef, id: u8, patch: WindowPatch) -> IpcResult<AiWindowInfo> {
     let settings = core.settings.get();
+    let mut new_save_dir: Option<String> = None;
     let (info, spec, thread) = {
         let mut windows = core.windows.lock();
         let w = windows.get_mut(&id).ok_or_else(|| IpcError::not_found(format!("Window {id}")))?;
@@ -374,7 +375,12 @@ pub fn patch_window(core: &CoreRef, id: u8, patch: WindowPatch) -> IpcResult<AiW
         }
         if let Some(save_dir) = patch.save_dir {
             let trimmed = save_dir.trim();
-            w.save_dir = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+            if trimmed.is_empty() {
+                w.save_dir = None;
+            } else {
+                w.save_dir = Some(trimmed.to_string());
+                new_save_dir = Some(trimmed.to_string());
+            }
         }
         w.last_active = Instant::now();
         (core.window_info(w), frame_spec(&settings, w, true), (w.thread_id, w.provider, w.model.clone(), w.protocol.clone()))
@@ -385,6 +391,12 @@ pub fn patch_window(core: &CoreRef, id: u8, patch: WindowPatch) -> IpcResult<AiW
     }
     core.overlay.update_frame(id, spec);
     core.db.set_thread_model(thread.0, thread.1, &thread.2, &thread.3)?;
+    if let Some(dir) = new_save_dir {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Ok(updated) = core.settings.update(|s| s.touch_folder(&dir, now_ms)) {
+            core.emit(EVT_SETTINGS, updated);
+        }
+    }
     core.emit_windows();
     Ok(info)
 }
@@ -465,6 +477,55 @@ fn grab(core: &CoreRef, rect: PhysRect, settings: &Settings) -> anyhow::Result<(
     Ok((imaging::optimize_for_upload(&frame, &settings.vision)?, backend))
 }
 
+struct GrabbedCapture {
+    image: EncodedImage,
+    backend: capture::CaptureBackend,
+    folder: Option<(folder_actions::LoadedFolderConfig, Option<String>)>,
+}
+
+fn grab_for_window(core: &CoreRef, rect: PhysRect, settings: &Settings, save_dir: Option<&str>) -> anyhow::Result<GrabbedCapture> {
+    let folder_cfg = save_dir
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .and_then(|d| folder_actions::load(std::path::Path::new(d)))
+        .filter(|loaded| loaded.config.is_active());
+    let (mut frame, backend) = core.capture.capture_rect(rect)?;
+    let Some(loaded) = folder_cfg else {
+        if settings.privacy.pre_send_redaction {
+            // Privacy first: if OCR cannot run, nothing is sent.
+            ocr::redact_frame(&mut frame).map_err(|e| anyhow::anyhow!("Pre-send redaction is on, but local OCR failed: {e}"))?;
+        }
+        return Ok(GrabbedCapture { image: imaging::optimize_for_upload(&frame, &settings.vision)?, backend, folder: None });
+    };
+
+    let cfg = loaded.config;
+    let redact_image = cfg.actions.redact || (cfg.ai && settings.privacy.pre_send_redaction);
+    let needs_ocr = cfg.actions.text || redact_image;
+    let ocr_text = if needs_ocr {
+        let recognized = ocr::recognize(&frame).map_err(|e| {
+            if redact_image {
+                anyhow::anyhow!("Redaction is on, but local OCR failed: {e}")
+            } else {
+                anyhow::anyhow!("Folder text extraction failed, because local OCR failed: {e}")
+            }
+        })?;
+        if redact_image {
+            ocr::redact_frame_with_ocr(&mut frame, &recognized);
+        }
+        cfg.actions.text.then(|| {
+            if cfg.actions.redact {
+                ocr::redact_text(&recognized.text)
+            } else {
+                recognized.text
+            }
+        })
+    } else {
+        None
+    };
+    let image = imaging::optimize_for_upload(&frame, &settings.vision)?;
+    Ok(GrabbedCapture { image, backend, folder: Some((loaded, ocr_text)) })
+}
+
 /// Pixels only, no AI request (the MCP `capture_window` tool).
 pub async fn grab_window(core: &CoreRef, id: u8) -> IpcResult<EncodedImage> {
     let rect = core.windows.lock().get(&id).map(|w| w.rect).ok_or_else(|| IpcError::not_found(format!("Window {id}")))?;
@@ -496,9 +557,9 @@ pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
     let trigger = Instant::now();
     let snap = snapshot(core, id)?;
     let settings = core.settings.get();
-    let (image, backend) = {
-        let (core2, settings2, rect) = (core.clone(), settings.clone(), snap.rect);
-        blocking(move || grab(&core2, rect, &settings2)).await?.map_err(|e| IpcError::new("io", format!("{e:#}")))?
+    let grabbed = {
+        let (core2, settings2, rect, save_dir) = (core.clone(), settings.clone(), snap.rect, snap.save_dir.clone());
+        blocking(move || grab_for_window(&core2, rect, &settings2, save_dir.as_deref())).await?.map_err(|e| IpcError::new("io", format!("{e:#}")))?
     };
     let encode_ms = trigger.elapsed().as_secs_f64() * 1000.0;
 
@@ -508,41 +569,80 @@ pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
     }
 
     let path = Paths::unique_file(&core.paths.captures(), &format!("w{id}"), "png");
-    let media = media_ref(&path, &image, None);
-    let bytes = Arc::new(image.bytes);
+    let media = media_ref(&path, &grabbed.image, None);
+    let bytes = Arc::new(grabbed.image.bytes);
     let size = bytes.len();
     core.cache_media(media.path.clone(), bytes.clone());
-    // The request is served from the cache; the disk write happens beside it.
-    let copy_dir = snap.save_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(e) = std::fs::write(&path, &*bytes) {
-            tracing::error!("saving capture failed: {e}");
-        }
-        if let Some(dir) = copy_dir {
-            let dir_path = std::path::Path::new(&dir);
-            if let Err(e) = std::fs::create_dir_all(dir_path) {
-                tracing::warn!("creating Window {id} capture folder failed: {e}");
-            } else {
-                let copy_path = Paths::unique_file(dir_path, &format!("Window-{id}"), "png");
-                if let Err(e) = std::fs::write(&copy_path, &*bytes) {
-                    tracing::warn!("saving Window {id} capture copy failed: {e}");
+
+    let (folder_output, folder_ai_context, run_ai) = if let Some((loaded, ocr_text)) = grabbed.folder {
+        let save_dir = snap.save_dir.clone().unwrap_or_default();
+        let bytes_for_folder = bytes.clone();
+        let config = loaded.config;
+        let model_for_md = config.ai.then(|| snap.model.clone());
+        let written = blocking(move || {
+            folder_actions::write_capture(
+                std::path::Path::new(&save_dir),
+                config,
+                &bytes_for_folder,
+                ocr_text.as_deref(),
+                id,
+                model_for_md.as_deref(),
+            )
+        })
+        .await?
+        .map_err(|e| IpcError::new("io", format!("{e:#}")))?;
+
+        let internal_path = path.clone();
+        let bytes_for_disk = bytes.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = std::fs::write(&internal_path, &*bytes_for_disk) {
+                tracing::error!("saving capture failed: {e}");
+            }
+        });
+        let ai_ctx = config.ai.then_some(loaded.body);
+        let out_path = config.ai.then_some(written.path);
+        (out_path, ai_ctx, config.ai)
+    } else {
+        // The request is served from the cache; the disk write happens beside it.
+        let copy_dir = snap.save_dir.clone();
+        let internal_path = path.clone();
+        let bytes_for_disk = bytes.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = std::fs::write(&internal_path, &*bytes_for_disk) {
+                tracing::error!("saving capture failed: {e}");
+            }
+            if let Some(dir) = copy_dir {
+                let dir_path = std::path::Path::new(&dir);
+                if let Err(e) = std::fs::create_dir_all(dir_path) {
+                    tracing::warn!("creating Window {id} capture folder failed: {e}");
+                } else {
+                    let copy_path = Paths::unique_file(dir_path, &format!("Window-{id}"), "png");
+                    if let Err(e) = std::fs::write(&copy_path, &*bytes_for_disk) {
+                        tracing::warn!("saving Window {id} capture copy failed: {e}");
+                    }
                 }
             }
-        }
-    });
+        });
+        (None, None, true)
+    };
 
     let user_turn_id = core.db.add_turn(
         snap.thread_id,
         NewTurn { role: Role::User, kind: TurnKind::Capture, text: String::new(), media: vec![media], clip_path: None, status: TurnStatus::Done, model: None, parent_turn_id: None },
     )?;
-    let answer_turn_id = core.db.add_turn(snap.thread_id, answer_turn(&snap.model, None))?;
     {
         let mut metrics = core.metrics.lock();
         metrics.capture_encode_ms = Some(encode_ms);
         metrics.captures += 1;
-        metrics.last_backend = Some(format!("{backend:?}"));
+        metrics.last_backend = Some(format!("{:?}", grabbed.backend));
     }
-    tracing::info!(id, encode_ms, ?backend, bytes = size, "captured");
+    tracing::info!(id, encode_ms, backend = ?grabbed.backend, bytes = size, "captured");
+    if !run_ai {
+        core.emit(EVT_THREAD, ThreadChanged { thread_id: snap.thread_id, window_id: Some(id) });
+        core.emit(EVT_HISTORY, ());
+        return Ok(());
+    }
+    let answer_turn_id = core.db.add_turn(snap.thread_id, answer_turn(&snap.model, None))?;
     start_generation(
         core,
         GenRequest {
@@ -554,10 +654,22 @@ pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
             protocol: snap.protocol,
             deliver: true,
             trigger: Some(trigger),
+            folder_context: folder_ai_context.clone(),
+            folder_output: folder_output.clone(),
         },
     );
     core.emit(EVT_THREAD, ThreadChanged { thread_id: snap.thread_id, window_id: Some(id) });
-    qc_start(core, id, CaptureCtx { thread_id: snap.thread_id, user_turn_id, answer_turn_id });
+    qc_start(
+        core,
+        id,
+        CaptureCtx {
+            thread_id: snap.thread_id,
+            user_turn_id,
+            answer_turn_id,
+            folder_context: folder_ai_context,
+            folder_output,
+        },
+    );
     Ok(())
 }
 
@@ -693,7 +805,7 @@ pub fn qc_focus_hotkey(core: &CoreRef) {
 
 /// Enter in the box: send the typed context by the configured plan.
 pub fn qc_submit(core: &CoreRef, id: u8, text: &str) -> IpcResult<()> {
-    let ctx = core.windows.lock().get(&id).and_then(|w| w.qc.as_ref().map(|q| q.capture));
+    let ctx = core.windows.lock().get(&id).and_then(|w| w.qc.as_ref().map(|q| q.capture.clone()));
     qc_close(core, id);
     let text = text.trim();
     let Some(ctx) = ctx else { return Ok(()) };
@@ -747,6 +859,8 @@ fn resend_with_context(core: &CoreRef, id: u8, ctx: CaptureCtx, text: &str) -> I
             protocol: snap.protocol,
             deliver: true,
             trigger: None,
+            folder_context: ctx.folder_context,
+            folder_output: ctx.folder_output,
         },
     );
     core.emit(EVT_THREAD, ThreadChanged { thread_id: ctx.thread_id, window_id: Some(id) });
@@ -767,6 +881,10 @@ pub struct GenRequest {
     pub deliver: bool,
     /// When the user triggered the capture, for the latency budget.
     pub trigger: Option<Instant>,
+    /// Folder context block (from `<folder>/snipa.md`) appended to the system prompt for this capture.
+    pub folder_context: Option<String>,
+    /// Capture `.md` file path to receive `## Answer` when this capture finishes or fails.
+    pub folder_output: Option<std::path::PathBuf>,
 }
 
 /// Register the request (the Window's spinner lights up at once) and run it in the background.
@@ -812,8 +930,8 @@ async fn generate(core: &CoreRef, request: &GenRequest, cancel: &CancellationTok
     let supports_video = provider.supports_video();
     let built = {
         let (core, thread_id, turn_id) = (core.clone(), request.thread_id, request.answer_turn_id);
-        let (model, protocol, recent) = (request.model.clone(), request.protocol.clone(), settings.vision.recent_images);
-        blocking(move || build_request(&core, thread_id, turn_id, &model, &protocol, supports_video, recent)).await
+        let (model, protocol, recent, folder_context) = (request.model.clone(), request.protocol.clone(), settings.vision.recent_images, request.folder_context.clone());
+        blocking(move || build_request(&core, thread_id, turn_id, &model, &protocol, supports_video, recent, folder_context.as_deref())).await
     };
     let inference_request = match built {
         Ok(Ok(r)) => r,
@@ -917,6 +1035,19 @@ async fn run_generation(core: CoreRef, request: GenRequest, cancel: Cancellation
     if let Err(e) = core.db.update_turn(turn_id, &text, status, error.as_deref()) {
         tracing::error!("saving answer failed: {e}");
     }
+    if let Some(output_path) = request.folder_output.clone() {
+        let model = request.model.clone();
+        let append_body = match status {
+            TurnStatus::Done => Some(text.clone()),
+            TurnStatus::Error => Some(format!("Error: {}", error.as_deref().unwrap_or("Unknown error"))),
+            TurnStatus::Cancelled | TurnStatus::Pending | TurnStatus::Streaming => None,
+        };
+        if let Some(answer_text) = append_body {
+            if let Err(e) = blocking(move || folder_actions::append_answer(&output_path, &model, &answer_text)).await.and_then(|r| r.map_err(IpcError::from)) {
+                tracing::warn!("appending AI answer to folder file failed: {e}");
+            }
+        }
+    }
     if status == TurnStatus::Done {
         if let Ok(Some(thread)) = core.db.get_thread(request.thread_id) {
             let first_answer = thread.turns.iter().filter(|t| t.role == Role::Assistant && t.status == TurnStatus::Done).count() == 1;
@@ -989,6 +1120,13 @@ fn storyboard_manifest(media: &[MediaRef]) -> String {
     format!("Keyframes from a screen recording, in order: {}.", frames.join(", "))
 }
 
+pub(crate) fn compose_system_prompt(protocol_text: String, folder_context: Option<&str>) -> String {
+    match folder_context.filter(|ctx| !ctx.trim().is_empty()) {
+        Some(ctx) => format!("{}\n\nFolder context (from snipa.md):\n{}", protocol_text.trim_end(), ctx),
+        None => protocol_text,
+    }
+}
+
 /// The transcript for the answer turn `answer_turn_id`: every completed exchange before it plus
 /// the user turn it answers, with pixels only inside the sliding vision window (PRD §7.2).
 fn build_request(
@@ -999,6 +1137,7 @@ fn build_request(
     protocol: &str,
     supports_video: bool,
     recent_images: u32,
+    folder_context: Option<&str>,
 ) -> anyhow::Result<InferenceRequest> {
     let thread = core.db.get_thread(thread_id)?.ok_or_else(|| anyhow::anyhow!("the thread no longer exists"))?;
 
@@ -1127,7 +1266,7 @@ fn build_request(
             Media::Image { data, .. } | Media::Video { data, .. } => !data.is_empty(),
         });
     }
-    Ok(InferenceRequest { model: model.to_string(), system: core.protocols.read(protocol), turns, max_output_tokens: MAX_OUTPUT_TOKENS })
+    Ok(InferenceRequest { model: model.to_string(), system: compose_system_prompt(core.protocols.read(protocol), folder_context), turns, max_output_tokens: MAX_OUTPUT_TOKENS })
 }
 
 // ── Follow-ups, retry, stop, new thread ─────────────────────────────────────────────────────
@@ -1252,7 +1391,7 @@ pub fn send_followup(
     if let Some(id) = window_id {
         core.touch(id);
     }
-    start_generation(core, GenRequest { thread_id, window_id, answer_turn_id, provider, model, protocol, deliver: false, trigger: None });
+    start_generation(core, GenRequest { thread_id, window_id, answer_turn_id, provider, model, protocol, deliver: false, trigger: None, folder_context: None, folder_output: None });
     core.emit(EVT_THREAD, ThreadChanged { thread_id, window_id });
     Ok(())
 }
@@ -1269,7 +1408,7 @@ pub fn retry_turn(core: &CoreRef, turn_id: i64) -> IpcResult<()> {
     let thread = core.db.get_thread(turn.thread_id)?.ok_or_else(|| IpcError::not_found("thread"))?;
     let (window_id, provider, model, protocol) = thread_target(core, &thread);
     core.db.update_turn(turn_id, "", TurnStatus::Pending, None)?;
-    start_generation(core, GenRequest { thread_id: thread.id, window_id, answer_turn_id: turn_id, provider, model, protocol, deliver: false, trigger: None });
+    start_generation(core, GenRequest { thread_id: thread.id, window_id, answer_turn_id: turn_id, provider, model, protocol, deliver: false, trigger: None, folder_context: None, folder_output: None });
     core.emit(EVT_THREAD, ThreadChanged { thread_id: thread.id, window_id });
     Ok(())
 }
@@ -1669,10 +1808,12 @@ async fn dispatch_recording(core: &CoreRef, id: u8, snap: WindowSnapshot, clip: 
             protocol: snap.protocol,
             deliver: true,
             trigger: None,
+            folder_context: None,
+            folder_output: None,
         },
     );
     core.emit(EVT_THREAD, ThreadChanged { thread_id: snap.thread_id, window_id: Some(id) });
-    qc_start(core, id, CaptureCtx { thread_id: snap.thread_id, user_turn_id, answer_turn_id });
+    qc_start(core, id, CaptureCtx { thread_id: snap.thread_id, user_turn_id, answer_turn_id, folder_context: None, folder_output: None });
     Ok(())
 }
 
@@ -1852,5 +1993,15 @@ mod tests {
         assert!(friendly(&ProviderError::MissingKey, ProviderId::Gemini).contains("Settings under AI providers"));
         assert!(friendly(&ProviderError::LocalOnly, ProviderId::Claude).contains("Local only mode"));
         assert_eq!(friendly(&ProviderError::RateLimited, ProviderId::Claude), ProviderError::RateLimited.to_string());
+    }
+
+    #[test]
+    fn folder_context_appends_to_protocol_only_when_present() {
+        let proto = "# Fast answer\n\nBe concise.\n".to_string();
+        assert_eq!(compose_system_prompt(proto.clone(), None), proto);
+        assert_eq!(compose_system_prompt(proto.clone(), Some("   \n\t")), proto);
+        let combined = compose_system_prompt(proto, Some("<!-- Snipa folder settings -->\nInvoice project"));
+        assert!(combined.starts_with("# Fast answer\n\nBe concise."));
+        assert!(combined.contains("\n\nFolder context (from snipa.md):\n<!-- Snipa folder settings -->\nInvoice project"));
     }
 }

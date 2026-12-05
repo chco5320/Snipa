@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { backdrop, seed, snipDataUrl } from './fixtures';
 
-const SECTIONS = ['general', 'windows', 'hotkeys', 'providers', 'protocols', 'recording', 'classic', 'privacy', 'connections', 'history', 'about'];
+const SECTIONS = ['general', 'windows', 'folders', 'hotkeys', 'providers', 'protocols', 'recording', 'classic', 'privacy', 'connections', 'history', 'about'];
 const SHOTS = 'test-results/ws6-shots';
 
 for (const scale of [1, 1.5]) {
@@ -117,7 +117,7 @@ test.describe('settings behaviour in a real browser', () => {
       const prev = (window as any).__SNIPA_SEED__;
       (window as any).__SNIPA_SEED__ = (mock: any) => { prev(mock); mock.mockState.settings.theme = 'light'; };
     });
-    for (const id of ['general', 'windows', 'hotkeys', 'providers', 'protocols', 'history']) {
+    for (const id of ['general', 'windows', 'folders', 'hotkeys', 'providers', 'protocols', 'history']) {
       await page.goto(`/?view=settings&tab=${id}`);
       await backdrop(page);
       await expect(page.getByRole('tabpanel').locator('.set-page')).toBeVisible();

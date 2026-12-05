@@ -5,6 +5,7 @@ import type { DeliveryMode } from "./DeliveryMode";
 import type { HistorySettings } from "./HistorySettings";
 import type { HotkeyMap } from "./HotkeyMap";
 import type { IslandState } from "./IslandState";
+import type { KnownFolder } from "./KnownFolder";
 import type { McpSettings } from "./McpSettings";
 import type { PrivacySettings } from "./PrivacySettings";
 import type { ProvidersSettings } from "./ProvidersSettings";
@@ -45,6 +46,10 @@ clickToCaptureCooldownS: number, providers: ProvidersSettings, vision: VisionSet
  * Protocol file stem, e.g. `fast-answer`.
  */
 defaultProtocol: string, privacy: PrivacySettings, history: HistorySettings, mcp: McpSettings, sendTo: SendTo, sendToConfig: SendToConfig, island: IslandState, 
+/**
+ * Recently used capture folders (non-secret paths, max `MAX_KNOWN_FOLDERS`).
+ */
+folders: Array<KnownFolder>, 
 /**
  * Set after the first-run hotkey conflict scan has chosen free bindings.
  */

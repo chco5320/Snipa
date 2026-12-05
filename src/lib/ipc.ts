@@ -9,10 +9,11 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
 import { mockEmitLocal, mockInvoke, mockListen } from './mock';
 import type {
-  AiWindowInfo, Bootstrap, ClassicMode, DialogRequest, FullscreenOutcome, HistoryItem, HistoryKind,
-  HistoryQuery, HotkeyAction, HotkeyStatus, ImageFormat, IslandMetrics, McpInfo, ModelChoice, OcrResult, PanelSize,
-  PanelState, ProbeResult, ProtocolInfo, ProviderId, ProviderStatus, QuickContextEvent, RecordingCap,
-  Redaction, SendTo, Settings, Snip, StreamEvent, Thread, ThreadChanged, ToastPayload, UpdateInfo, UpdateProgress, WindowPatch,
+  AiWindowInfo, Bootstrap, ClassicMode, DialogRequest, FolderConfig, FolderConfigDoc, FolderEntry,
+  FullscreenOutcome, HistoryItem, HistoryKind, HistoryQuery, HotkeyAction, HotkeyStatus, ImageFormat,
+  IslandMetrics, McpInfo, ModelChoice, OcrResult, PanelSize, PanelState, ProbeResult, ProtocolInfo,
+  ProviderId, ProviderStatus, QuickContextEvent, RecordingCap, Redaction, SendTo, Settings, Snip,
+  StreamEvent, Thread, ThreadChanged, ToastPayload, UpdateInfo, UpdateProgress, WindowPatch,
 } from './types';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -108,7 +109,7 @@ export const api = {
   minimizeApp: () => call<void>('minimize_app'),
   /** Abort requests, save threads, exit. */
   quitApp: () => call<void>('quit_app'),
-  openSettings: (tab?: string) => call<void>('open_settings', { tab }),
+  openSettings: (tab?: string, folder?: string) => call<void>('open_settings', folder !== undefined ? { tab, folder } : { tab }),
   openHistory: () => call<void>('open_settings', { tab: 'history' }),
 
   // ── AI Windows ──────────────────────────────────────────────────────────────────────────
@@ -193,6 +194,13 @@ export const api = {
   resetProtocol: (name: string) => call<void>('reset_protocol', { name }),
   openProtocolsFolder: () => call<void>('open_protocols_folder'),
 
+  // ── Folder Actions ──────────────────────────────────────────────────────────────────────
+  listFolders: () => call<FolderEntry[]>('list_folders'),
+  readFolderConfig: (path: string) => call<FolderConfigDoc>('read_folder_config', { path }),
+  saveFolderConfig: (path: string, config: FolderConfig, body: string) => call<FolderConfigDoc>('save_folder_config', { path, config, body }),
+  createFolderConfig: (path: string) => call<FolderConfigDoc>('create_folder_config', { path }),
+  forgetFolder: (path: string) => call<void>('forget_folder', { path }),
+
   // ── History ─────────────────────────────────────────────────────────────────────────────
   listHistory: (query: HistoryQuery) => call<HistoryItem[]>('list_history', { query }),
   deleteHistoryItem: (kind: HistoryKind, id: number) => call<void>('delete_history_item', { kind, id }),
@@ -219,10 +227,10 @@ export const api = {
 export type Api = typeof api;
 
 /** `?view=…&id=…` parameters of the current webview window. */
-export function viewParams(): { view: string; id: number | null; thread: number | null; tab: string | null; label: string } {
+export function viewParams(): { view: string; id: number | null; thread: number | null; tab: string | null; folder: string | null; label: string } {
   const q = new URLSearchParams(window.location.search);
   const num = (k: string) => (q.get(k) !== null && q.get(k) !== '' ? Number(q.get(k)) : null);
-  return { view: q.get('view') ?? 'island', id: num('id'), thread: num('thread'), tab: q.get('tab'), label: q.get('label') ?? q.get('view') ?? 'island' };
+  return { view: q.get('view') ?? 'island', id: num('id'), thread: num('thread'), tab: q.get('tab'), folder: q.get('folder'), label: q.get('label') ?? q.get('view') ?? 'island' };
 }
 
 /** Shape of a rejected command. */

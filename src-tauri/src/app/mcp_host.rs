@@ -5,8 +5,8 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 
-use super::sessions;
 use super::state::{Core, CoreRef};
+use super::{folder_actions, sessions};
 use crate::imaging::EncodedImage;
 use crate::ipc::*;
 use crate::mcp::server::{self, McpHost, McpServer};
@@ -34,6 +34,50 @@ impl McpHost for Host {
         let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(path)).await.ok()?.ok()?;
         let image = EncodedImage { mime: "image/png", bytes, width: snip.width, height: snip.height };
         Some((snip, image))
+    }
+
+    async fn list_folders(&self) -> Vec<FolderEntry> {
+        let Some(core) = self.0.upgrade() else { return Vec::new() };
+        let known = core.settings.get().folders;
+        tauri::async_runtime::spawn_blocking(move || {
+            known
+                .into_iter()
+                .map(|k| {
+                    let doc = folder_actions::read_doc(std::path::Path::new(&k.path));
+                    FolderEntry {
+                        path: k.path,
+                        last_used: k.last_used,
+                        has_config: doc.exists,
+                        config: (doc.exists && doc.error.is_none()).then_some(doc.config),
+                        error: doc.error,
+                    }
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    async fn get_folder_context(&self, path: &str) -> Result<FolderConfigDoc, String> {
+        let Some(_core) = self.0.upgrade() else {
+            return Err("Snipa is shutting down".into());
+        };
+        let trimmed = path.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("Folder path cannot be empty.".into());
+        }
+        let dir = std::path::PathBuf::from(&trimmed);
+        if dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err("Folder path must not contain '..'.".into());
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            if !dir.is_dir() {
+                return Err(format!("Folder does not exist: {}", dir.display()));
+            }
+            Ok(folder_actions::read_doc(&dir))
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     async fn approve(&self, tool: &str, detail: &str) -> bool {
