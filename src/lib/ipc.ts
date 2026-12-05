@@ -105,6 +105,18 @@ export const api = {
    * or overlap icons (PRD §4.2). Call whenever the icon count or the options row changes.
    */
   setIslandMetrics: (metrics: IslandMetrics) => call<void>('set_island_metrics', { metrics }),
+  /** Show a native topmost tooltip outside the WebView bounds (used by vertical/narrow island). */
+  showTooltip: (args: {
+    anchorX: number;
+    anchorY: number;
+    anchorW: number;
+    anchorH: number;
+    text: string;
+    shortcut?: string;
+    side: 'top' | 'bottom' | 'left' | 'right';
+  }) => call<void>('show_tooltip', args),
+  /** Hide any active native topmost tooltip. */
+  hideTooltip: () => call<void>('hide_tooltip'),
   /** Hide every overlay and minimize to the taskbar / tray. */
   minimizeApp: () => call<void>('minimize_app'),
   /** Abort requests, save threads, exit. */
@@ -140,6 +152,8 @@ export const api = {
   retryTurn: (turnId: number) => call<void>('retry_turn', { turnId }),
   /** New Thread / Clear Context for a live Window. Resolves with the new thread id. */
   newThread: (windowId: number) => call<number>('new_thread', { windowId }),
+  renameThread: (threadId: number, title: string) => call<string>('rename_thread', { threadId, title }),
+  takeFocus: () => call<void>('take_focus'),
   openPanel: (windowId: number) => call<void>('open_panel', { windowId }),
   openHarness: (focusWindowId?: number) => call<void>('open_harness', { focusWindowId: focusWindowId ?? null }),
   /** Open a saved thread from History in its own panel. */

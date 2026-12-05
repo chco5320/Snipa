@@ -15,10 +15,10 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteExW, ShellExecuteW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetAncestor, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    BringWindowToTop, GetAncestor, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint, GA_ROOT,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
     WDA_EXCLUDEFROMCAPTURE, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
     WM_MOVING, WM_NCDESTROY, WM_SIZING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
 };
@@ -36,7 +36,16 @@ fn wide_path(p: &Path) -> Vec<u16> {
 /// PRD §2.3.1: the window never appears in any capture (DXGI, GDI, other apps).
 pub fn exclude_from_capture(hwnd: HWND) {
     unsafe {
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        if let Err(err) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
+            tracing::warn!("SetWindowDisplayAffinity failed for webview window: {err}");
+        }
+    }
+}
+
+/// Wait for Desktop Window Manager composition to settle after hiding/showing windows.
+pub fn dwm_flush() {
+    unsafe {
+        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
     }
 }
 
@@ -73,6 +82,18 @@ pub fn show_noactivate(hwnd: HWND, topmost: bool) {
         if topmost {
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+    }
+}
+
+/// Show `hwnd`, raise it (above topmost windows when `topmost` is true), and give it foreground focus.
+pub fn show_foreground(hwnd: HWND, topmost: bool) {
+    unsafe {
+        let cmd = if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW };
+        let _ = ShowWindow(hwnd, cmd);
+        if topmost {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
+        let _ = set_foreground(hwnd.0 as isize);
     }
 }
 
@@ -216,10 +237,6 @@ pub fn clamp_island_size_for_edge(clamp: &IslandClamp, scale: f64, width: i32, h
         }
         None => (width, height),
     }
-}
-
-pub fn clamp_island_size(clamp: &IslandClamp, scale: f64, width: i32, height: i32) -> (i32, i32) {
-    clamp_island_size_for_edge(clamp, scale, width, height, None)
 }
 
 const SUBCLASS_ID: usize = 0x534e_4950; // "SNIP"

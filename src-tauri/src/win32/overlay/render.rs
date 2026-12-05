@@ -24,79 +24,69 @@ const ICON_STROKE: f32 = 1.75;
 /// Opacity of the hairline around dark surfaces (`--line`).
 const HAIRLINE_ALPHA: f32 = 0.10;
 
-/// The monospace face used for the hotkey hint, the countdown and the size label.
+/// The monospace and UI faces used for overlay hints, labels, and protruding tooltips.
 pub struct Fonts {
     mono: Option<Font>,
+    ui: Option<Font>,
+}
+
+fn load_first_font(windir: &str, candidates: &[&str]) -> Option<Font> {
+    candidates
+        .iter()
+        .filter_map(|file| std::fs::read(format!("{windir}\\Fonts\\{file}")).ok())
+        .find_map(|bytes| Font::from_bytes(bytes, FontSettings::default()).ok())
 }
 
 impl Fonts {
-    /// Load a system monospace font. Text is simply left out when none can be read.
+    /// Load system monospace and proportional UI fonts. Text is left out when none can be read.
     pub fn load() -> Self {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-        let mono = ["consola.ttf", "CascadiaMono.ttf", "cour.ttf", "lucon.ttf", "segoeui.ttf"]
-            .iter()
-            .filter_map(|file| std::fs::read(format!("{windir}\\Fonts\\{file}")).ok())
-            .find_map(|bytes| Font::from_bytes(bytes, FontSettings::default()).ok());
-        if mono.is_none() {
-            tracing::warn!("no monospace system font could be loaded; overlay text is disabled");
+        let mono = load_first_font(&windir, &["consola.ttf", "CascadiaMono.ttf", "cour.ttf", "lucon.ttf", "segoeui.ttf"]);
+        let ui = load_first_font(&windir, &["segoeui.ttf", "arial.ttf", "calibri.ttf"]);
+        if mono.is_none() && ui.is_none() {
+            tracing::warn!("no system font could be loaded; overlay text is disabled");
         }
-        Self { mono }
+        Self { mono, ui }
     }
 
     pub fn has_text(&self) -> bool {
         self.mono.is_some()
     }
 
-    /// Advance width of `text` at `px`.
+    fn ui_font(&self) -> Option<&Font> {
+        self.ui.as_ref().or(self.mono.as_ref())
+    }
+
+    /// Advance width of `text` at `px` in the monospace face.
     pub fn width(&self, text: &str, px: f32) -> f32 {
-        match &self.mono {
-            Some(font) => text.chars().map(|c| font.metrics(c, px).advance_width).sum(),
-            None => 0.0,
-        }
+        self.mono.as_ref().map_or(0.0, |f| text_width(f, text, px))
+    }
+
+    /// Advance width of `text` at `px` in the UI face.
+    pub fn width_ui(&self, text: &str, px: f32) -> f32 {
+        self.ui_font().map_or(0.0, |f| text_width(f, text, px))
     }
 
     /// Height of a capital letter at `px` (used to centre text optically).
     fn cap_height(&self, px: f32) -> f32 {
-        match &self.mono {
-            Some(font) => font.metrics('H', px).height as f32,
-            None => 0.0,
+        self.mono.as_ref().map_or(0.0, |f| f.metrics('H', px).height as f32)
+    }
+
+    fn cap_height_ui(&self, px: f32) -> f32 {
+        self.ui_font().map_or(0.0, |f| f.metrics('H', px).height as f32)
+    }
+
+    /// Draw `text` in the monospace face with its left edge at `x` and baseline at `baseline`.
+    pub fn draw(&self, pm: &mut Pixmap, text: &str, x: f32, baseline: f32, px: f32, rgb: [u8; 3]) {
+        if let Some(font) = &self.mono {
+            draw_with_font(font, pm, text, x, baseline, px, rgb);
         }
     }
 
-    /// Draw `text` with its left edge at `x` and its baseline at `baseline`.
-    pub fn draw(&self, pm: &mut Pixmap, text: &str, x: f32, baseline: f32, px: f32, rgb: [u8; 3]) {
-        let Some(font) = &self.mono else { return };
-        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
-        let data = pm.data_mut();
-        let mut pen = x;
-        for ch in text.chars() {
-            let (m, coverage) = font.rasterize(ch, px);
-            let gx = pen.round() as i32 + m.xmin;
-            let gy = baseline.round() as i32 - m.ymin - m.height as i32;
-            for row in 0..m.height as i32 {
-                let py = gy + row;
-                if py < 0 || py >= ph {
-                    continue;
-                }
-                for col in 0..m.width as i32 {
-                    let px_x = gx + col;
-                    if px_x < 0 || px_x >= pw {
-                        continue;
-                    }
-                    let a = u32::from(coverage[(row * m.width as i32 + col) as usize]);
-                    if a == 0 {
-                        continue;
-                    }
-                    // Source-over on premultiplied RGBA.
-                    let i = ((py * pw + px_x) * 4) as usize;
-                    for (k, c) in rgb.iter().enumerate() {
-                        let src = u32::from(*c) * a / 255;
-                        data[i + k] = (src + u32::from(data[i + k]) * (255 - a) / 255) as u8;
-                    }
-                    data[i + 3] = (a + u32::from(data[i + 3]) * (255 - a) / 255) as u8;
-                }
-            }
-            pen += m.advance_width;
+    /// Draw `text` in the UI face with its left edge at `x` and baseline at `baseline`.
+    pub fn draw_ui(&self, pm: &mut Pixmap, text: &str, x: f32, baseline: f32, px: f32, rgb: [u8; 3]) {
+        if let Some(font) = self.ui_font() {
+            draw_with_font(font, pm, text, x, baseline, px, rgb);
         }
     }
 
@@ -105,6 +95,45 @@ impl Fonts {
         let x = area.x as f32 + (area.w as f32 - self.width(text, px)) / 2.0;
         let baseline = area.y as f32 + (area.h as f32 + self.cap_height(px)) / 2.0;
         self.draw(pm, text, x, baseline, px, rgb);
+    }
+}
+
+fn text_width(font: &Font, text: &str, px: f32) -> f32 {
+    text.chars().map(|c| font.metrics(c, px).advance_width).sum()
+}
+
+fn draw_with_font(font: &Font, pm: &mut Pixmap, text: &str, x: f32, baseline: f32, px: f32, rgb: [u8; 3]) {
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let data = pm.data_mut();
+    let mut pen = x;
+    for ch in text.chars() {
+        let (m, coverage) = font.rasterize(ch, px);
+        let gx = pen.round() as i32 + m.xmin;
+        let gy = baseline.round() as i32 - m.ymin - m.height as i32;
+        for row in 0..m.height as i32 {
+            let py = gy + row;
+            if py < 0 || py >= ph {
+                continue;
+            }
+            for col in 0..m.width as i32 {
+                let px_x = gx + col;
+                if px_x < 0 || px_x >= pw {
+                    continue;
+                }
+                let a = u32::from(coverage[(row * m.width as i32 + col) as usize]);
+                if a == 0 {
+                    continue;
+                }
+                // Source-over on premultiplied RGBA.
+                let i = ((py * pw + px_x) * 4) as usize;
+                for (k, c) in rgb.iter().enumerate() {
+                    let src = u32::from(*c) * a / 255;
+                    data[i + k] = (src + u32::from(data[i + k]) * (255 - a) / 255) as u8;
+                }
+                data[i + 3] = (a + u32::from(data[i + 3]) * (255 - a) / 255) as u8;
+            }
+        }
+        pen += m.advance_width;
     }
 }
 
@@ -378,6 +407,39 @@ pub fn size_label(text: &str, dpi: u32, fonts: &Fonts) -> Pixmap {
     let mut pm = new_pixmap(w, h);
     island(&mut pm, 0.0, 0.0, w as f32, h as f32, OVERLAY);
     fonts.draw_centered(&mut pm, text, PhysRect::new(0, 0, w, h), px, TEXT);
+    pm
+}
+
+/// Protruding hover tooltip sprite matching Stone Islands `.tip` styling.
+pub fn tooltip_sprite(text: &str, shortcut: Option<&str>, dpi: u32, dark: bool, fonts: &Fonts) -> Pixmap {
+    let s = dpi_scale(dpi);
+    let label_px = 12.5 * s;
+    let kbd_px = 11.0 * s;
+    let pad_x = 10.0 * s;
+    let pad_y = 6.0 * s;
+    let shortcut = shortcut.map(str::trim).filter(|s| !s.is_empty());
+    let text_w = fonts.width_ui(text, label_px);
+    let kbd_gap = if shortcut.is_some() { 8.0 * s } else { 0.0 };
+    let kbd_w = shortcut.map_or(0.0, |k| fonts.width(k, kbd_px));
+
+    let w = (pad_x * 2.0 + text_w + kbd_gap + kbd_w).ceil().max(24.0 * s) as i32;
+    let h = (pad_y * 2.0 + label_px.max(14.0 * s)).ceil().round() as i32;
+    let (bg, border, ink, kbd_ink) = if dark {
+        (OVERLAY, TEXT, TEXT, FAINT)
+    } else {
+        ([0xff, 0xff, 0xff], [0x1b, 0x1b, 0x21], [0x1b, 0x1b, 0x21], [0x70, 0x70, 0x7a])
+    };
+    let mut pm = new_pixmap(w, h);
+    let r = (8.0 * s).min(h as f32 / 2.0);
+    fill(&mut pm, rounded_rect(0.0, 0.0, w as f32, h as f32, r), bg, 1.0);
+    draw_stroke(&mut pm, rounded_rect(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, r), border, 0.14, 1.0);
+
+    let baseline = (h as f32 + fonts.cap_height_ui(label_px)) / 2.0;
+    fonts.draw_ui(&mut pm, text, pad_x, baseline, label_px, ink);
+    if let Some(k) = shortcut {
+        let kbd_baseline = (h as f32 + fonts.cap_height(kbd_px)) / 2.0;
+        fonts.draw(&mut pm, k, pad_x + text_w + kbd_gap, kbd_baseline, kbd_px, kbd_ink);
+    }
     pm
 }
 

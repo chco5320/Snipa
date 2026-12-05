@@ -21,7 +21,11 @@ hotkey: string, status: WindowStatus,
 /**
  * An answer arrived that the user has not opened (alert badge lit).
  */
-unread: boolean, threadId: number, protocol: string, provider: ProviderId, model: string, sendTo: SendTo, 
+unread: boolean, threadId: number, 
+/**
+ * Explicit or user-renamed thread title for this live Window (`None` = default `Window N`).
+ */
+threadTitle: string | null, protocol: string, provider: ProviderId, model: string, sendTo: SendTo, 
 /**
  * Optional folder attached to this Window for auto-saving captures and workspace context.
  */

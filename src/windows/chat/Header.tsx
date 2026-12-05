@@ -1,9 +1,10 @@
 /** Chat panel header: the drag region, the Window's identity, and the panel's actions and pickers. */
-import { type FormEvent, useEffect, useState } from 'react';
-import { Camera, ChevronRight, Clipboard, Copy, Cpu, FileDown, FileText, Folder, FolderOpen, MessageSquarePlus, NotebookPen, PanelRightClose, Scaling, ScrollText, Share2, SlidersHorizontal, Webhook, X } from 'lucide-react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { Camera, ChevronRight, Clipboard, Copy, Cpu, FileDown, FileText, Folder, FolderOpen, Hash, MessageSquarePlus, NotebookPen, PanelRightClose, Pencil, Scaling, ScrollText, Share2, SlidersHorizontal, Webhook, X } from 'lucide-react';
 import { api, on } from '../../lib/ipc';
 import type { AiWindowInfo, ModelChoice, PanelSize, ProtocolInfo, ProviderId, ProviderStatus, SendTo, Settings } from '../../lib/types';
-import { Button, IconButton, Spinner } from '../../ui/kit';
+import { Button, ContextMenu, IconButton, Spinner } from '../../ui/kit';
+import { run } from '../island/useSession';
 import { MenuButton, MenuHeading, MenuItem } from './Menu';
 
 export type MenuId = 'model' | 'protocol' | 'size' | 'send' | 'folder';
@@ -21,6 +22,8 @@ export interface HeaderActions {
   copyAnswer: () => void;
   sendTo: (target: SendTo) => void;
   exportThread: () => void;
+  renameThread: (title: string) => void;
+  copyThreadId: () => void;
   close: () => void;
 }
 
@@ -131,8 +134,9 @@ const SIZES: ReadonlyArray<{ value: PanelSize; label: string }> = [
   { value: 'full', label: 'Full' },
 ];
 
-export function Header({ title, color, generating, live, settings, panelSize, provider, model, protocol, hasAnswer, menu, setMenu, actions }: {
+export function Header({ title, threadId, color, generating, live, settings, panelSize, provider, model, protocol, hasAnswer, menu, setMenu, actions }: {
   title: string;
+  threadId: number | null;
   color: string;
   generating: boolean;
   /** The live Window this panel belongs to, or `null` for a saved thread. */
@@ -147,6 +151,38 @@ export function Header({ title, color, generating, live, settings, panelSize, pr
   setMenu: (next: MenuId | null) => void;
   actions: HeaderActions;
 }) {
+  const [titleMenu, setTitleMenu] = useState<{ x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(title);
+  const renameInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setRenaming(false);
+    setDraft(title);
+  }, [threadId]);
+
+  useEffect(() => {
+    if (renaming) {
+      renameInput.current?.focus();
+      renameInput.current?.select();
+    }
+  }, [renaming]);
+
+  const startRename = () => {
+    if (threadId === null) return;
+    setDraft(title);
+    setRenaming(true);
+    run(api.takeFocus());
+  };
+
+  const commitRename = () => {
+    const trimmed = draft.trim();
+    setRenaming(false);
+    if (trimmed && trimmed !== title) {
+      actions.renameThread(trimmed);
+    }
+  };
+
   const toggle = (id: MenuId) => () => setMenu(menu === id ? null : id);
   const close = () => setMenu(null);
   const pick = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => {
@@ -157,7 +193,43 @@ export function Header({ title, color, generating, live, settings, panelSize, pr
   return (
     <header className="chat-header" data-tauri-drag-region>
       <span className="chat-dot" style={{ background: color }} data-tauri-drag-region />
-      <h1 className="chat-title truncate" data-tauri-drag-region>{title}</h1>
+      {renaming ? (
+        <form
+          className="chat-title-form"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            commitRename();
+          }}
+        >
+          <input
+            ref={renameInput}
+            className="field chat-title-input"
+            aria-label="Rename thread"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitRename}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setRenaming(false);
+              }
+            }}
+          />
+        </form>
+      ) : (
+        <h1
+          className="chat-title truncate"
+          data-tauri-drag-region
+          onContextMenu={(e) => {
+            if (threadId === null) return;
+            e.preventDefault();
+            setTitleMenu({ x: e.clientX, y: e.clientY });
+          }}
+        >
+          {title}
+        </h1>
+      )}
       {generating && <Spinner label="Generating" />}
       <span className="grow chat-header__space" data-tauri-drag-region />
       <div className="chat-actions">
@@ -238,11 +310,29 @@ export function Header({ title, color, generating, live, settings, panelSize, pr
           <MenuItem icon={<NotebookPen {...ICON} />} disabled={!hasAnswer} onSelect={pick(() => actions.sendTo('obsidian'))}>Send to Obsidian</MenuItem>
           <MenuItem icon={<Webhook {...ICON} />} disabled={!hasAnswer} onSelect={pick(() => actions.sendTo('webhook'))}>Send to webhook</MenuItem>
           <MenuItem icon={<FileText {...ICON} />} onSelect={pick(actions.exportThread)}>Export thread</MenuItem>
+          {threadId !== null && (
+            <>
+              <MenuItem icon={<Pencil {...ICON} />} onSelect={pick(startRename)}>Rename thread</MenuItem>
+              <MenuItem icon={<Hash {...ICON} />} hint={`#${threadId}`} onSelect={pick(actions.copyThreadId)}>Copy thread ID</MenuItem>
+            </>
+          )}
         </MenuButton>
         <IconButton size="sm" tip="Close panel" onClick={actions.close}>
           <X {...ICON} />
         </IconButton>
       </div>
+      <ContextMenu
+        open={titleMenu !== null && threadId !== null}
+        x={titleMenu?.x ?? 0}
+        y={titleMenu?.y ?? 0}
+        label="Thread actions"
+        header={threadId !== null ? `Thread ID: #${threadId}` : undefined}
+        items={threadId !== null ? [
+          { id: 'rename', label: 'Rename thread', icon: <Pencil size={14} />, onSelect: startRename },
+          { id: 'copy-id', label: 'Copy thread ID', hint: `#${threadId}`, icon: <Copy size={14} />, onSelect: actions.copyThreadId },
+        ] : []}
+        onClose={() => setTitleMenu(null)}
+      />
     </header>
   );
 }

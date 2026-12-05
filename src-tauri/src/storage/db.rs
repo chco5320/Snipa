@@ -425,22 +425,29 @@ impl Db {
         // Trigrams cannot match anything shorter than three characters.
         let use_fts = self.inner.fts && needle.chars().count() >= 3;
 
+        let id_match: Option<i64> = needle.strip_prefix('#').unwrap_or(needle).trim().parse::<i64>().ok().filter(|&n| n > 0);
         let (thread_filter, snip_filter) = if needle.is_empty() {
-            ("1", "1")
-        } else if use_fts {
-            (
-                "(t.id IN (SELECT rowid FROM threads_fts WHERE threads_fts MATCH ?1)
-                  OR t.id IN (SELECT thread_id FROM turns WHERE id IN (SELECT rowid FROM turns_fts WHERE turns_fts MATCH ?1))
-                  OR t.id IN (SELECT thread_id FROM turns
-                              WHERE status IN ('pending', 'streaming') AND text LIKE ?2 ESCAPE '\\'))",
-                "s.id IN (SELECT rowid FROM snips_fts WHERE snips_fts MATCH ?1)",
-            )
+            ("1".to_string(), "1".to_string())
         } else {
-            (
-                "(t.title LIKE ?2 ESCAPE '\\'
-                  OR t.id IN (SELECT thread_id FROM turns WHERE text LIKE ?2 ESCAPE '\\'))",
-                "s.ocr_text LIKE ?2 ESCAPE '\\'",
-            )
+            let (tf, sf) = if use_fts {
+                (
+                    "(t.id IN (SELECT rowid FROM threads_fts WHERE threads_fts MATCH ?1)
+                      OR t.id IN (SELECT thread_id FROM turns WHERE id IN (SELECT rowid FROM turns_fts WHERE turns_fts MATCH ?1))
+                      OR t.id IN (SELECT thread_id FROM turns
+                                  WHERE status IN ('pending', 'streaming') AND text LIKE ?2 ESCAPE '\\'))",
+                    "s.id IN (SELECT rowid FROM snips_fts WHERE snips_fts MATCH ?1)",
+                )
+            } else {
+                (
+                    "(t.title LIKE ?2 ESCAPE '\\'
+                      OR t.id IN (SELECT thread_id FROM turns WHERE text LIKE ?2 ESCAPE '\\'))",
+                    "s.ocr_text LIKE ?2 ESCAPE '\\'",
+                )
+            };
+            match id_match {
+                Some(id) => (format!("({tf} OR t.id = {id})"), format!("({sf} OR s.id = {id})")),
+                None => (tf.to_string(), sf.to_string()),
+            }
         };
         let threads = format!(
             "SELECT 0 AS kind, t.id AS id, t.title AS title, t.color AS color, t.created_at AS created_at,

@@ -66,7 +66,7 @@ export function defaultSettings(): Settings {
 export function mockWindow(id: number, patch: Partial<AiWindowInfo> = {}): AiWindowInfo {
   return {
     id, kind: 'region', rect: { x: 100 * id, y: 100, w: 480, h: 320 }, color: PALETTE[id - 1], hotkey: `Ctrl+Alt+${id}`,
-    status: 'idle', unread: false, threadId: id, protocol: 'fast-answer', provider: 'gemini', model: 'gemini-flash-lite-latest',
+    status: 'idle', unread: false, threadId: id, threadTitle: null, protocol: 'fast-answer', provider: 'gemini', model: 'gemini-flash-lite-latest',
     sendTo: 'clipboard', saveDir: null, recordingRemainingMs: null, recordingTotalMs: null, panelOpen: false, ...patch,
   };
 }
@@ -237,10 +237,33 @@ const defaults: Record<string, Handler> = {
       createdAt: id, updatedAt: id, turns: [],
     });
     w.threadId = id;
+    w.threadTitle = null;
     w.unread = false;
     emitWindows();
     return id;
   },
+  rename_thread: ({ threadId, title }) => {
+    const clean = String(title ?? '').trim().slice(0, 160);
+    if (!clean) return reject('invalid', 'Thread name cannot be empty');
+    const id = threadId as number;
+    const t = mockState.threads.get(id);
+    if (t) t.title = clean;
+    const hist = mockState.history.find((h) => h.kind === 'thread' && h.id === id);
+    if (hist) hist.title = clean;
+    let winId: number | null = null;
+    for (const w of mockState.windows) {
+      if (w.threadId === id) {
+        w.threadTitle = clean;
+        winId = w.id;
+      }
+    }
+    if (!t && !hist && winId === null) return reject('not_found', 'Thread not found');
+    if (winId !== null) emitWindows();
+    mockEmitLocal('snipa://thread', { threadId: id, windowId: winId });
+    mockEmitLocal('snipa://history', null);
+    return clean;
+  },
+  take_focus: () => undefined,
   get_panel_state: ({ label }) => mockState.panels.get(label as string) ?? { label, size: 'mid', collapsed: false },
   set_panel_size: ({ label, size }) => {
     const next = { ...(mockState.panels.get(label as string) ?? { label: label as string, collapsed: false }), size } as PanelState;
@@ -332,6 +355,8 @@ const defaults: Record<string, Handler> = {
   check_for_update: () => ({ current: '0.1.0-mock', latest: '0.1.0-mock', available: false, installable: false, notes: '', releaseUrl: '', size: 0 }),
   install_update: () => undefined,
   pick_markdown_file: () => null,
+  show_tooltip: () => undefined,
+  hide_tooltip: () => undefined,
 };
 
 export function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {

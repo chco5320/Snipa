@@ -23,6 +23,7 @@ use super::render::bgra_bytes;
 pub const FRAME_CLASS: PCWSTR = w!("SnipaFramePart");
 pub const SELECTION_CLASS: PCWSTR = w!("SnipaSelection");
 pub const CONTROL_CLASS: PCWSTR = w!("SnipaOverlayControl");
+pub const TOOLTIP_CLASS: PCWSTR = w!("SnipaTooltip");
 
 pub fn to_rect(r: PhysRect) -> RECT {
     RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }
@@ -44,30 +45,39 @@ pub fn virtual_desktop() -> PhysRect {
     }
 }
 
-fn monitor_info(monitor: HMONITOR) -> (PhysRect, u32) {
+fn monitor_details(monitor: HMONITOR) -> (PhysRect, PhysRect, u32) {
     unsafe {
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let rect = if GetMonitorInfoW(monitor, &mut info).as_bool() {
-            from_rect(info.rcMonitor)
+        let (rect, work) = if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            (from_rect(info.rcMonitor), from_rect(info.rcWork))
         } else {
-            virtual_desktop()
+            let vd = virtual_desktop();
+            (vd, vd)
         };
         let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
         if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_err() || dpi_x == 0 {
             dpi_x = 96;
         }
-        (rect, dpi_x)
+        (rect, work, dpi_x)
     }
 }
 
 /// Rectangle and DPI of the monitor that holds most of `rect`.
 pub fn monitor_of(rect: PhysRect) -> (PhysRect, u32) {
-    monitor_info(unsafe { MonitorFromRect(&to_rect(rect), MONITOR_DEFAULTTONEAREST) })
+    let (m, _, dpi) = monitor_details(unsafe { MonitorFromRect(&to_rect(rect), MONITOR_DEFAULTTONEAREST) });
+    (m, dpi)
+}
+
+/// Work area (excluding taskbar) and DPI of the monitor that holds most of `rect`.
+pub fn monitor_work_of(rect: PhysRect) -> (PhysRect, u32) {
+    let (_, work, dpi) = monitor_details(unsafe { MonitorFromRect(&to_rect(rect), MONITOR_DEFAULTTONEAREST) });
+    (work, dpi)
 }
 
 /// Rectangle and DPI of the monitor under a point.
 pub fn monitor_at(point: (i32, i32)) -> (PhysRect, u32) {
-    monitor_info(unsafe { MonitorFromPoint(POINT { x: point.0, y: point.1 }, MONITOR_DEFAULTTONEAREST) })
+    let (m, _, dpi) = monitor_details(unsafe { MonitorFromPoint(POINT { x: point.0, y: point.1 }, MONITOR_DEFAULTTONEAREST) });
+    (m, dpi)
 }
 
 pub fn cursor_pos() -> Option<(i32, i32)> {

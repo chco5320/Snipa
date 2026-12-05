@@ -22,7 +22,10 @@ mod frames;
 mod layout;
 mod render;
 mod selection;
+mod tooltip;
 mod win;
+
+pub use tooltip::TooltipSide;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -214,6 +217,7 @@ struct State {
     hover: Option<(u8, Zone)>,
     poll_on: bool,
     selection: Option<selection::Selection>,
+    tooltip: Option<tooltip::TooltipWin>,
     events: Vec<OverlayEvent>,
     after: Vec<After>,
 }
@@ -294,6 +298,7 @@ impl State {
 
     fn teardown(&mut self) {
         self.end_selection(None);
+        self.destroy_tooltip();
         self.destroy_all_frames();
     }
 }
@@ -426,6 +431,21 @@ impl OverlayManager {
         self.post(move |state| state.set_click_to_capture(on));
     }
 
+    pub fn show_tooltip(
+        &self,
+        anchor: crate::ipc::PhysRect,
+        text: String,
+        shortcut: Option<String>,
+        side: TooltipSide,
+        dark: bool,
+    ) {
+        self.post(move |state| state.show_tooltip(anchor, text, shortcut, side, dark));
+    }
+
+    pub fn hide_tooltip(&self) {
+        self.post(|state| state.hide_tooltip());
+    }
+
     /// Current rect of every live frame.
     pub fn frames(&self) -> Vec<(u8, PhysRect)> {
         self.call(|state| state.frames.iter().map(|(id, f)| (*id, f.spec.rect)).collect()).unwrap_or_default()
@@ -539,6 +559,13 @@ fn register_classes() {
             lpszClassName: win::SELECTION_CLASS,
             ..Default::default()
         });
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: size,
+            lpfnWndProc: Some(tooltip::tooltip_proc),
+            hInstance: instance,
+            lpszClassName: win::TOOLTIP_CLASS,
+            ..Default::default()
+        });
     }
 }
 
@@ -591,6 +618,7 @@ fn overlay_thread(
             hover: None,
             poll_on: false,
             selection: None,
+            tooltip: None,
             events: Vec::new(),
             after: Vec::new(),
         });

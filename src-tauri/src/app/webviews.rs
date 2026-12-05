@@ -139,9 +139,16 @@ pub fn ensure(core: &Core, spec: Spec<'_>) -> anyhow::Result<WebviewWindow> {
 /// Show a window: without activating when it is a no-activate window, normally otherwise.
 pub fn show(window: &WebviewWindow, activate: bool) {
     if activate {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        let target = window.clone();
+        let topmost = window.is_always_on_top().unwrap_or(false);
+        let _ = window.run_on_main_thread(move || {
+            let _ = target.show();
+            let _ = target.unminimize();
+            if let Some(hwnd) = hwnd_of(&target) {
+                winutil::show_foreground(hwnd, topmost);
+            }
+            let _ = target.set_focus();
+        });
     } else if let Some(hwnd) = hwnd_of(window) {
         winutil::show_noactivate(hwnd, window.is_always_on_top().unwrap_or(false));
     }
@@ -160,6 +167,49 @@ pub fn hide_label(core: &Core, label: &str) {
     if let Some(w) = core.app.get_webview_window(label) {
         hide(&w);
     }
+}
+
+/// RAII guard that temporarily hides any visible WebView2 windows overlapping a capture region
+/// so DXGI Desktop Duplication on Windows 10 never renders `WDA_EXCLUDEFROMCAPTURE` WebView2
+/// surfaces as black boxes, then restores them immediately afterwards.
+pub struct HiddenWebviews {
+    restore: Vec<(isize, bool)>,
+    pub hid_any: bool,
+}
+
+impl HiddenWebviews {
+    /// Restore all windows hidden by this guard immediately without activation.
+    pub fn restore_now(&mut self) {
+        for (raw, topmost) in self.restore.drain(..) {
+            winutil::show_noactivate(HWND(raw as *mut _), topmost);
+        }
+    }
+}
+
+impl Drop for HiddenWebviews {
+    fn drop(&mut self) {
+        self.restore_now();
+    }
+}
+
+/// Hide every visible Snipa WebView2 window whose screen rect intersects `rect`.
+pub fn hide_overlapping(core: &Core, rect: PhysRect) -> HiddenWebviews {
+    if core.allow_capture {
+        return HiddenWebviews { restore: Vec::new(), hid_any: false };
+    }
+    let mut restore = Vec::new();
+    for window in core.app.webview_windows().values() {
+        let Some(hwnd) = hwnd_of(window) else { continue };
+        if !winutil::is_visible(hwnd) {
+            continue;
+        }
+        if winutil::window_rect(hwnd).intersect(&rect).is_some() {
+            winutil::hide(hwnd);
+            restore.push((hwnd.0 as isize, window.is_always_on_top().unwrap_or(false)));
+        }
+    }
+    let hid_any = !restore.is_empty();
+    HiddenWebviews { restore, hid_any }
 }
 
 pub fn close_label(core: &Core, label: &str) {
@@ -521,8 +571,8 @@ pub fn show_toast(core: &Core) {
     show(&window, false);
 }
 
-pub fn show_dialog(core: &Core) {
-    let Ok(window) = ensure(
+pub fn show_dialog(core: &Core) -> anyhow::Result<()> {
+    let window = ensure(
         core,
         Spec {
             label: DIALOG,
@@ -535,14 +585,18 @@ pub fn show_dialog(core: &Core) {
             resizable: false,
             noactivate: false,
         },
-    ) else {
-        return;
+    )?;
+    let (cx, cy) = capture::cursor_pos();
+    let monitor = if (cx, cy) != (0, 0) {
+        capture::monitor_from_point(cx, cy)
+    } else {
+        island_monitor(core)
     };
-    let monitor = island_monitor(core);
     let (w, h) = (px(DIALOG_SIZE.0, monitor.scale()), px(DIALOG_SIZE.1, monitor.scale()));
     let (x, y) = centered(monitor.work, w, h);
     place(&window, x, y, w, h);
     show(&window, true);
+    Ok(())
 }
 
 fn open_app_window(core: &Core, label: &str, query: String, title: &str, size: (f64, f64), min: (f64, f64)) -> anyhow::Result<()> {

@@ -51,12 +51,12 @@ function statusWords(w: AiWindowInfo): string {
 
 /** One dot per open Window in its pastel colour; pulses while generating, warn while recording.
  *  Clicking a dot opens that Window's chat panel / tab; clicking the cell opens the workspace. */
-function WindowStatus({ windows, tipSide }: { windows: AiWindowInfo[]; tipSide: 'left' | 'right' }) {
+function WindowStatus({ windows, tipSide }: { windows: AiWindowInfo[]; tipSide: 'top' | 'bottom' | 'left' | 'right' }) {
   const ordered = [...windows].sort((a, b) => a.id - b.id);
   const summary = ordered.length ? ordered.map(statusWords).join(', ') : 'No Windows open';
   const tip = ordered.length ? `${summary} — click to open chat` : 'No Windows open — click to open workspace';
   return (
-    <Tip text={tip} side={tipSide}>
+    <Tip text={tip} side={tipSide} protrude>
       <div
         className="island-status"
         role="status"
@@ -76,11 +76,12 @@ function WindowStatus({ windows, tipSide }: { windows: AiWindowInfo[]; tipSide: 
 }
 
 /** A radio group that shows words when there is room and icons or numerals when there is not. */
-function OptionGroup<T extends string | number>({ label, value, options, layout, onChange }: {
+function OptionGroup<T extends string | number>({ label, value, options, layout, tipSide, onChange }: {
   label: string;
   value: T;
   options: ReadonlyArray<{ value: T; label: string; compact: ReactNode; tip: string }>;
   layout: OptionsLayout;
+  tipSide: 'top' | 'bottom' | 'left' | 'right';
   onChange: (next: T) => void;
 }) {
   if (layout === 'words') {
@@ -95,7 +96,7 @@ function OptionGroup<T extends string | number>({ label, value, options, layout,
     <div className="island-option">
       <div className="segmented island-segmented" role="radiogroup" aria-label={label}>
         {options.map((o) => (
-          <Tip key={String(o.value)} text={o.tip} side="top">
+          <Tip key={String(o.value)} text={o.tip} side={tipSide} protrude>
             <button type="button" role="radio" aria-label={o.label} aria-checked={o.value === value} onClick={() => onChange(o.value)}>
               {o.compact}
             </button>
@@ -164,17 +165,17 @@ export default function IslandBar() {
   };
 
   const hotkeys = settings?.hotkeys;
-  const side = (index: number, count: number) => (index < count / 2 ? 'right' : 'left') as 'left' | 'right';
+  const tipSide: 'top' | 'bottom' | 'left' | 'right' = columns <= 3 ? 'right' : 'bottom';
 
-  const cells: Array<(tipSide: 'left' | 'right') => ReactNode> = [
+  const cells: Array<(tipSide: 'top' | 'bottom' | 'left' | 'right') => ReactNode> = [
     (tipSide) => (
-      <Tip text="Drag to move" side={tipSide}>
+      <Tip text="Drag to move" side={tipSide} protrude>
         <div className="island-grip" data-cell="grip"><GripIcon size={18} /></div>
       </Tip>
     ),
     (tipSide) => (
       <IconButton
-        tip={newBlocked ?? 'New Window'} shortcut={newBlocked ? undefined : hotkeys?.newWindow || undefined} tipSide={tipSide}
+        tip={newBlocked ?? 'New Window'} shortcut={newBlocked ? undefined : hotkeys?.newWindow || undefined} tipSide={tipSide} protrude
         aria-label="New Window" aria-disabled={newBlocked ? true : undefined} data-cell="new-window"
         onClick={() => { if (!newBlocked) run(api.startNewWindow()); }}
       >
@@ -182,18 +183,18 @@ export default function IslandBar() {
       </IconButton>
     ),
     (tipSide) => (
-      <IconButton tip="Classic snip" shortcut={hotkeys?.classicSnip || undefined} tipSide={tipSide} data-cell="classic-snip" onClick={() => run(api.startClassicSnip())}>
+      <IconButton tip="Classic snip" shortcut={hotkeys?.classicSnip || undefined} tipSide={tipSide} protrude data-cell="classic-snip" onClick={() => run(api.startClassicSnip())}>
         <Scissors {...ICON} />
       </IconButton>
     ),
     (tipSide) => (
-      <IconButton tip="Snip options" tipSide={tipSide} className="island-caret" aria-expanded={optionsOpen} data-cell="snip-options" onClick={() => setOptionsOpen((v) => !v)}>
+      <IconButton tip="Snip options" tipSide={tipSide} protrude className="island-caret" aria-expanded={optionsOpen} data-cell="snip-options" onClick={() => setOptionsOpen((v) => !v)}>
         <ChevronDown size={16} strokeWidth={1.75} />
       </IconButton>
     ),
     (tipSide) => (
       <IconButton
-        tip={noWindows ? 'Open a Window first' : 'Capture all'} shortcut={noWindows ? undefined : hotkeys?.captureAll || undefined} tipSide={tipSide}
+        tip={noWindows ? 'Open a Window first' : 'Capture all'} shortcut={noWindows ? undefined : hotkeys?.captureAll || undefined} tipSide={tipSide} protrude
         aria-label="Capture all" aria-disabled={noWindows ? true : undefined} data-cell="capture-all"
         onClick={() => { if (!noWindows) run(api.captureAll()); }}
       >
@@ -201,13 +202,13 @@ export default function IslandBar() {
       </IconButton>
     ),
     (tipSide) => (
-      <IconButton tip={fullscreen ? 'Leave full screen' : 'Full screen'} aria-label="Full screen" pressed={fullscreen} tipSide={tipSide} data-cell="fullscreen" onClick={() => run(api.toggleFullscreen())}>
+      <IconButton tip={fullscreen ? 'Leave full screen' : 'Full screen'} aria-label="Full screen" pressed={fullscreen} tipSide={tipSide} protrude data-cell="fullscreen" onClick={() => run(api.toggleFullscreen())}>
         <FullscreenIcon size={18} />
       </IconButton>
     ),
     (tipSide) => (
       <IconButton
-        tip="Click to capture" pressed={settings?.clickToCapture ?? false} tipSide={tipSide} data-cell="click-to-capture"
+        tip="Click to capture" pressed={settings?.clickToCapture ?? false} tipSide={tipSide} protrude data-cell="click-to-capture"
         onClick={() => save((s) => ({ ...s, clickToCapture: !s.clickToCapture }))}
       >
         <MousePointerClick {...ICON} />
@@ -215,22 +216,22 @@ export default function IslandBar() {
     ),
     (tipSide) => <WindowStatus windows={windows} tipSide={tipSide} />,
     (tipSide) => (
-      <IconButton tip="Settings" tipSide={tipSide} data-cell="settings" onClick={() => run(api.openSettings())}>
+      <IconButton tip="Settings" tipSide={tipSide} protrude data-cell="settings" onClick={() => run(api.openSettings())}>
         <SettingsIcon {...ICON} />
       </IconButton>
     ),
     (tipSide) => (
-      <IconButton tip="Collapse to orb" tipSide={tipSide} data-cell="collapse" onClick={() => setCollapsed(true)}>
+      <IconButton tip="Collapse to orb" tipSide={tipSide} protrude data-cell="collapse" onClick={() => setCollapsed(true)}>
         <ChevronsRightLeft {...ICON} />
       </IconButton>
     ),
     (tipSide) => (
-      <IconButton tip="Minimize" tipSide={tipSide} data-cell="minimize" onClick={() => run(api.minimizeApp())}>
+      <IconButton tip="Minimize" tipSide={tipSide} protrude data-cell="minimize" onClick={() => run(api.minimizeApp())}>
         <Minus {...ICON} />
       </IconButton>
     ),
     (tipSide) => (
-      <IconButton tip="Close Snipa" variant="danger" tipSide={tipSide} data-cell="close" onClick={() => run(api.quitApp())}>
+      <IconButton tip="Close Snipa" variant="danger" tipSide={tipSide} protrude data-cell="close" onClick={() => run(api.quitApp())}>
         <X {...ICON} />
       </IconButton>
     ),
@@ -252,18 +253,18 @@ export default function IslandBar() {
     <div className="island island-bar" style={geometry} data-columns={columns} onPointerDown={dragFromEmpty}>
       <div className="island-grid" role="toolbar" aria-label="Snipa" aria-orientation={columns === 1 ? 'vertical' : 'horizontal'}>
         {cells.map((cell, i) => (
-          <div key={i} className="island-cell">{cell(side(i, count))}</div>
+          <div key={i} className="island-cell">{cell(tipSide)}</div>
         ))}
       </div>
       {optionsOpen && (
         <div className="island-options" data-layout={layout} role="group" aria-label="Snip options">
           <OptionGroup
-            label="Mode" value={classic.mode} layout={layout}
+            label="Mode" value={classic.mode} layout={layout} tipSide={columns <= 3 ? 'right' : 'top'}
             options={MODES.map((m) => ({ value: m.value, label: m.label, compact: m.icon, tip: m.label }))}
             onChange={(mode) => save((s) => ({ ...s, classic: { ...s.classic, mode } }))}
           />
           <OptionGroup
-            label="Delay" value={classic.delayS} layout={layout}
+            label="Delay" value={classic.delayS} layout={layout} tipSide={columns <= 3 ? 'right' : 'top'}
             options={DELAYS.map((d) => ({ value: d.value, label: d.label, compact: d.short, tip: d.tip }))}
             onChange={(delayS) => save((s) => ({ ...s, classic: { ...s.classic, delayS } }))}
           />

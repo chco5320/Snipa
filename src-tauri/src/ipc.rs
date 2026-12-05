@@ -906,6 +906,9 @@ pub struct AiWindowInfo {
     pub unread: bool,
     #[ts(type = "number")]
     pub thread_id: i64,
+    /// Explicit or user-renamed thread title for this live Window (`None` = default `Window N`).
+    #[serde(default)]
+    pub thread_title: Option<String>,
     pub protocol: String,
     pub provider: ProviderId,
     pub model: String,
@@ -1381,6 +1384,10 @@ impl IslandMetrics {
     fn fit_axis(&self, length: f64) -> u32 {
         (((length - 2.0 * self.padding + self.gap) / (self.cell + self.gap)) + 1e-6).floor().max(0.0) as u32
     }
+    /// Outer span in CSS px required to hold `n` cells along one axis.
+    pub fn span(&self, n: u32) -> f64 {
+        n as f64 * self.cell + n.saturating_sub(1) as f64 * self.gap + 2.0 * self.padding
+    }
     /// How many icons fit in a window of this size.
     pub fn capacity(&self, width: f64, height: f64) -> u32 {
         self.fit_axis(width) * self.fit_axis(height - self.extra_height)
@@ -1389,50 +1396,52 @@ impl IslandMetrics {
     pub fn size_for_columns(&self, columns: u32) -> (f64, f64) {
         let columns = columns.clamp(1, self.count.max(1));
         let rows = self.count.max(1).div_ceil(columns);
-        let span = |n: u32| n as f64 * self.cell + (n.saturating_sub(1)) as f64 * self.gap + 2.0 * self.padding;
-        (span(columns), span(rows) + self.extra_height)
+        (self.span(columns), self.span(rows) + self.extra_height)
     }
     /// The single-row bar.
     pub fn natural_size(&self) -> (f64, f64) {
         self.size_for_columns(self.count)
     }
-    /// Snap a proposed resize to a tight, zero-void-space grid based on which edge is dragged:
-    /// - Horizontal drag (`horizontal = Some(true)`): proposed width selects columns; height tightens to fit.
-    /// - Vertical drag (`horizontal = Some(false)`): proposed height selects rows; width slims to fit.
-    /// - Corner / general (`horizontal = None`): picks the tight non-redundant grid closest to the proposed rectangle.
+    /// Keep every icon visible while allowing smooth continuous widths and heights:
+    /// - Horizontal drag (`horizontal = Some(true)`): keeps the proposed width (min 1 col) and shrinks/grows height to the tightest row count for that width.
+    /// - Vertical drag (`horizontal = Some(false)`): keeps the proposed height (min 1 row) and shrinks/grows width to the tightest column count for that height.
+    /// - Corner / general (`horizontal = None`): preserves `(width, height)` verbatim whenever it holds every icon; otherwise grows the closer axis just enough so nothing clips.
     pub fn snap_for_resize(&self, width: f64, height: f64, horizontal: Option<bool>) -> (f64, f64) {
         let count = self.count.max(1);
+        let min_w = self.span(1);
+        let min_h = self.span(1) + self.extra_height;
         match horizontal {
             Some(true) => {
-                let cols = self.fit_axis(width).clamp(1, count);
+                let w = width.max(min_w);
+                let cols = self.fit_axis(w).clamp(1, count);
                 let rows = count.div_ceil(cols);
-                let tight_cols = count.div_ceil(rows);
-                self.size_for_columns(tight_cols)
+                (w, self.span(rows) + self.extra_height)
             }
             Some(false) => {
-                let rows = self.fit_axis(height - self.extra_height).clamp(1, count);
+                let h = height.max(min_h);
+                let rows = self.fit_axis(h - self.extra_height).clamp(1, count);
                 let cols = count.div_ceil(rows);
-                self.size_for_columns(cols)
+                (self.span(cols), h)
             }
             None => {
-                let mut best = self.size_for_columns(count);
-                let mut best_dist = f64::INFINITY;
-                for rows in 1..=count {
-                    let cols = count.div_ceil(rows);
-                    let candidate = self.size_for_columns(cols);
-                    let dw = candidate.0 - width;
-                    let dh = candidate.1 - height;
-                    let dist = dw * dw + dh * dh;
-                    if dist < best_dist {
-                        best_dist = dist;
-                        best = candidate;
-                    }
+                let w = width.max(min_w);
+                let h = height.max(min_h);
+                if self.capacity(w, h) >= count {
+                    return (w, h);
                 }
-                best
+                let cols_for_w = self.fit_axis(w).clamp(1, count);
+                let h_needed = (self.span(count.div_ceil(cols_for_w)) + self.extra_height).max(h);
+                let rows_for_h = self.fit_axis(h - self.extra_height).clamp(1, count);
+                let w_needed = self.span(count.div_ceil(rows_for_h)).max(w);
+                if (h_needed - h) <= (w_needed - w) {
+                    (w, h_needed)
+                } else {
+                    (w_needed, h)
+                }
             }
         }
     }
-    /// Smallest tight valid grid closest to the proposed size (never leaves voided space or clips).
+    /// Continuous non-clipping bounds closest to the proposed size.
     pub fn clamp(&self, width: f64, height: f64) -> (f64, f64) {
         self.snap_for_resize(width, height, None)
     }

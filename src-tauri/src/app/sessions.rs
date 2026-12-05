@@ -70,7 +70,15 @@ pub async fn ask(core: &CoreRef, kind: DialogKind, title: &str, body: &str, conf
             current.previous_foreground = previous_foreground;
         }
     }
-    webviews::show_dialog(core);
+    let req_id = request.id.clone();
+    if let Err(err) = webviews::show_dialog(core) {
+        tracing::error!("show_dialog failed: {err}");
+        let mut slot = core.dialog.lock();
+        if slot.as_ref().is_some_and(|p| p.request.id == req_id) {
+            slot.take();
+        }
+        return false;
+    }
     core.emit(EVT_DIALOG, request);
     answer.await.unwrap_or(false)
 }
@@ -169,9 +177,9 @@ pub async fn start_new_window(core: &CoreRef) -> IpcResult<()> {
 
 /// Freeze the virtual desktop and open the native selection overlay.
 pub async fn begin_selection(core: &CoreRef, purpose: SelectionPurpose, mode: SelectionMode, trigger: Instant) -> IpcResult<()> {
-    let engine = core.capture.clone();
-    let (frame, _) = blocking(move || engine.capture_virtual_screen()).await?.map_err(|e| IpcError::new("io", e.to_string()))?;
     let origin = capture::virtual_screen();
+    let core_cap = core.clone();
+    let (frame, _) = blocking(move || capture_clean_rect(&core_cap, origin, false)).await?.map_err(|e| IpcError::new("io", e.to_string()))?;
     let token = core.next_id();
     let frozen = Arc::new(frame);
     {
@@ -220,6 +228,7 @@ pub fn create_window(core: &CoreRef, rect: PhysRect, kind: WindowKind) -> IpcRes
         rect,
         color: preset.color.clone(),
         thread_id,
+        thread_title: None,
         protocol,
         provider,
         model,
@@ -311,6 +320,9 @@ pub async fn request_close_window(core: &CoreRef, id: u8) -> IpcResult<bool> {
 
 /// Close a Window: abort its requests, tear down its frame and panels, keep its history.
 pub fn close_window(core: &CoreRef, id: u8) -> IpcResult<()> {
+    if core.dialog.lock().as_ref().is_some_and(|d| d.request.kind == DialogKind::CloseWindowConfirm) {
+        dialog_respond(core, None, false);
+    }
     cancel_window_generations(core, id);
     let Some(window) = core.windows.lock().remove(&id) else {
         return Err(IpcError::not_found(format!("Window {id}")));
@@ -467,9 +479,24 @@ fn snapshot(core: &CoreRef, id: u8) -> IpcResult<WindowSnapshot> {
     })
 }
 
+/// Capture `rect` while hiding any overlapping WebView2 windows for the brief pixel grab so
+/// Windows 10 DXGI Desktop Duplication never turns excluded WebView2 surfaces into black boxes.
+pub(crate) fn capture_clean_rect(core: &CoreRef, rect: PhysRect, already_hid: bool) -> Result<(crate::imaging::Frame, capture::CaptureBackend), capture::CaptureError> {
+    let _guard = core.capture_guard.lock();
+    let mut hidden = webviews::hide_overlapping(core, rect);
+    let result = if hidden.hid_any || already_hid {
+        winutil::dwm_flush();
+        core.capture.capture_rect_fresh(rect, 60)
+    } else {
+        core.capture.capture_rect(rect)
+    };
+    hidden.restore_now();
+    result
+}
+
 /// Grab the pixels of `rect`, redact when the user asked for it, and encode for upload.
 fn grab(core: &CoreRef, rect: PhysRect, settings: &Settings) -> anyhow::Result<(EncodedImage, capture::CaptureBackend)> {
-    let (mut frame, backend) = core.capture.capture_rect(rect)?;
+    let (mut frame, backend) = capture_clean_rect(core, rect, false)?;
     if settings.privacy.pre_send_redaction {
         // Privacy first: if OCR cannot run, nothing is sent.
         ocr::redact_frame(&mut frame).map_err(|e| anyhow::anyhow!("Pre-send redaction is on, but local OCR failed: {e}"))?;
@@ -483,13 +510,13 @@ struct GrabbedCapture {
     folder: Option<(folder_actions::LoadedFolderConfig, Option<String>)>,
 }
 
-fn grab_for_window(core: &CoreRef, rect: PhysRect, settings: &Settings, save_dir: Option<&str>) -> anyhow::Result<GrabbedCapture> {
+fn grab_for_window(core: &CoreRef, rect: PhysRect, settings: &Settings, save_dir: Option<&str>, already_hid: bool) -> anyhow::Result<GrabbedCapture> {
     let folder_cfg = save_dir
         .map(str::trim)
         .filter(|d| !d.is_empty())
         .and_then(|d| folder_actions::load(std::path::Path::new(d)))
         .filter(|loaded| loaded.config.is_active());
-    let (mut frame, backend) = core.capture.capture_rect(rect)?;
+    let (mut frame, backend) = capture_clean_rect(core, rect, already_hid)?;
     let Some(loaded) = folder_cfg else {
         if settings.privacy.pre_send_redaction {
             // Privacy first: if OCR cannot run, nothing is sent.
@@ -556,10 +583,14 @@ fn answer_turn(model: &str, parent_turn_id: Option<i64>) -> NewTurn {
 pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
     let trigger = Instant::now();
     let snap = snapshot(core, id)?;
+    let had_qc = core.windows.lock().get(&id).is_some_and(|w| w.qc.is_some());
+    if had_qc {
+        qc_close_with(core, id, false);
+    }
     let settings = core.settings.get();
     let grabbed = {
         let (core2, settings2, rect, save_dir) = (core.clone(), settings.clone(), snap.rect, snap.save_dir.clone());
-        blocking(move || grab_for_window(&core2, rect, &settings2, save_dir.as_deref())).await?.map_err(|e| IpcError::new("io", format!("{e:#}")))?
+        blocking(move || grab_for_window(&core2, rect, &settings2, save_dir.as_deref(), had_qc)).await?.map_err(|e| IpcError::new("io", format!("{e:#}")))?
     };
     let encode_ms = trigger.elapsed().as_secs_f64() * 1000.0;
 
@@ -1051,7 +1082,8 @@ async fn run_generation(core: CoreRef, request: GenRequest, cancel: Cancellation
     if status == TurnStatus::Done {
         if let Ok(Some(thread)) = core.db.get_thread(request.thread_id) {
             let first_answer = thread.turns.iter().filter(|t| t.role == Role::Assistant && t.status == TurnStatus::Done).count() == 1;
-            if first_answer {
+            let user_renamed = core.windows.lock().values().any(|w| w.thread_id == request.thread_id && w.thread_title.is_some());
+            if first_answer && !user_renamed && is_default_thread_title(&thread.title) {
                 if let Some(title) = title_from_answer(&text) {
                     let _ = core.db.set_thread_title(request.thread_id, &title);
                 }
@@ -1419,6 +1451,42 @@ pub fn stop_generation(core: &CoreRef, thread_id: i64) {
     }
 }
 
+pub(crate) fn is_default_thread_title(title: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() || t == "Classic snip" {
+        return true;
+    }
+    t.strip_prefix("Window ")
+        .and_then(|rest| rest.parse::<u8>().ok())
+        .is_some_and(|n| (1..=MAX_WINDOWS as u8).contains(&n))
+}
+
+/// Rename a thread in History and/or a live Window workspace, preserving the name against auto-titling.
+pub fn rename_thread(core: &CoreRef, thread_id: i64, title: &str) -> IpcResult<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(invalid("Thread name cannot be empty"));
+    }
+    let clean: String = trimmed.chars().take(160).collect();
+    core.db.set_thread_title(thread_id, &clean).map_err(|_| IpcError::not_found("thread"))?;
+    let window_id = {
+        let mut windows = core.windows.lock();
+        match windows.values_mut().find(|w| w.thread_id == thread_id) {
+            Some(w) => {
+                w.thread_title = Some(clean.clone());
+                Some(w.id)
+            }
+            None => None,
+        }
+    };
+    if window_id.is_some() {
+        core.emit_windows();
+    }
+    core.emit(EVT_THREAD, ThreadChanged { thread_id, window_id });
+    core.emit(EVT_HISTORY, ());
+    Ok(clean)
+}
+
 /// New Thread / Clear Context for a live Window.
 pub fn new_thread(core: &CoreRef, id: u8) -> IpcResult<i64> {
     let (old, color, protocol, provider, model) = {
@@ -1431,6 +1499,7 @@ pub fn new_thread(core: &CoreRef, id: u8) -> IpcResult<i64> {
     let thread_id = core.db.create_thread(NewThread { title: format!("Window {id}"), color, protocol, provider, model })?;
     if let Some(w) = core.windows.lock().get_mut(&id) {
         w.thread_id = thread_id;
+        w.thread_title = None;
         w.unread = false;
         w.queued_context = None;
     }

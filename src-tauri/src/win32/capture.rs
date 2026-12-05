@@ -561,8 +561,28 @@ impl Session {
     }
 
     /// Copy the current screen content of `local` (output-local desktop rectangle) into `dst`.
-    fn capture(&mut self, local: PhysRect, dst: &mut [u8], dst_offset: usize, dst_stride: usize) -> Result<(), DxgiFailure> {
-        self.refresh(0)?;
+    /// When `wait_ms > 0`, waits up to `wait_ms` for a newly presented desktop frame so a window
+    /// that was just hidden is guaranteed absent from the captured surface.
+    fn capture(&mut self, local: PhysRect, dst: &mut [u8], dst_offset: usize, dst_stride: usize, wait_ms: u32) -> Result<(), DxgiFailure> {
+        if wait_ms == 0 {
+            self.refresh(0)?;
+        } else {
+            let deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX)) as u32;
+                if self.refresh(remaining)? {
+                    for _ in 0..4 {
+                        if !self.refresh(0)? {
+                            break;
+                        }
+                    }
+                    break;
+                }
+                if remaining == 0 || Instant::now() >= deadline {
+                    break;
+                }
+            }
+        }
         if !self.has_image {
             return Err(DxgiFailure::Other("no desktop frame has been delivered yet".into()));
         }
@@ -722,8 +742,13 @@ impl CaptureEngine {
     /// the backend that produced it. Snipa's own windows never appear (they are created with
     /// `WDA_EXCLUDEFROMCAPTURE`).
     pub fn capture_rect(&self, rect: PhysRect) -> Result<(Frame, CaptureBackend), CaptureError> {
+        self.capture_rect_fresh(rect, 0)
+    }
+
+    /// Capture `rect`, optionally waiting up to `wait_ms` for a fresh DWM composition frame on DXGI.
+    pub fn capture_rect_fresh(&self, rect: PhysRect, wait_ms: u32) -> Result<(Frame, CaptureBackend), CaptureError> {
         let monitors = monitors();
-        match self.capture_dxgi(rect, &monitors) {
+        match self.capture_dxgi_with_wait(rect, &monitors, wait_ms) {
             Ok(frame) => Ok((frame, CaptureBackend::Dxgi)),
             Err(CaptureError::EmptyRect) => Err(CaptureError::EmptyRect),
             Err(error) => {
@@ -737,7 +762,7 @@ impl CaptureEngine {
     pub fn capture_rect_with(&self, rect: PhysRect, backend: CaptureBackend) -> Result<Frame, CaptureError> {
         let monitors = monitors();
         match backend {
-            CaptureBackend::Dxgi => self.capture_dxgi(rect, &monitors),
+            CaptureBackend::Dxgi => self.capture_dxgi_with_wait(rect, &monitors, 0),
             CaptureBackend::Gdi => capture_gdi(rect, &monitors),
         }
     }
@@ -770,7 +795,7 @@ impl CaptureEngine {
             .count()
     }
 
-    fn capture_dxgi(&self, rect: PhysRect, monitors: &[MonitorInfo]) -> Result<Frame, CaptureError> {
+    fn capture_dxgi_with_wait(&self, rect: PhysRect, monitors: &[MonitorInfo], wait_ms: u32) -> Result<Frame, CaptureError> {
         let mut bgra = blank_buffer(rect)?;
         let (_, visible_area) = visible_parts(rect, monitors);
         if visible_area == 0 {
@@ -779,7 +804,7 @@ impl CaptureEngine {
         // A lost duplication is recreated once; a second loss in a row is reported.
         let mut last_error = String::new();
         for _attempt in 0..2 {
-            match self.fill_from_outputs(rect, visible_area, &mut bgra) {
+            match self.fill_from_outputs(rect, visible_area, &mut bgra, wait_ms) {
                 Ok(covered) => {
                     if covered < area(&rect) {
                         force_opaque(&mut bgra);
@@ -797,7 +822,7 @@ impl CaptureEngine {
     }
 
     /// Copy every output's share of `rect` into `bgra`; returns the area that was filled.
-    fn fill_from_outputs(&self, rect: PhysRect, visible_area: i64, bgra: &mut [u8]) -> Result<i64, DxgiFailure> {
+    fn fill_from_outputs(&self, rect: PhysRect, visible_area: i64, bgra: &mut [u8], wait_ms: u32) -> Result<i64, DxgiFailure> {
         let outputs = self.inner.dxgi.lock().current_outputs()?;
         let stride = rect.w as usize * 4;
         let mut covered = 0i64;
@@ -807,7 +832,7 @@ impl CaptureEngine {
             let offset = (part.y - rect.y) as usize * stride + (part.x - rect.x) as usize * 4;
             // Held for the whole copy: the session's D3D context is single-threaded.
             let mut state = slot.state.lock();
-            state.get_or_create(&slot.adapter, &slot.output)?.capture(local, bgra, offset, stride)?;
+            state.get_or_create(&slot.adapter, &slot.output)?.capture(local, bgra, offset, stride, wait_ms)?;
             covered += area(&part);
         }
         // A monitor that DXGI does not list (or lists at another position) would silently come

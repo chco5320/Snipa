@@ -43,8 +43,10 @@ pub async fn start(core: &CoreRef, mode: Option<ClassicMode>, delay_s: Option<u3
     let trigger = if delay > 0 { Instant::now() } else { trigger };
     match mode {
         ClassicMode::Fullscreen => {
-            let engine = core.capture.clone();
-            let (frame, _) = blocking(move || engine.capture_virtual_screen()).await?.map_err(io)?;
+            let core_cap = core.clone();
+            let (frame, _) = blocking(move || sessions::capture_clean_rect(&core_cap, crate::win32::capture::virtual_screen(), false))
+                .await?
+                .map_err(io)?;
             store_snip(core, frame, mode).await.map(|_| ())
         }
         ClassicMode::Rect => sessions::begin_selection(core, SelectionPurpose::Classic(mode), SelectionMode::Rect, trigger).await,

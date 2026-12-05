@@ -56,6 +56,7 @@ pub struct AiWindow {
     pub rect: PhysRect,
     pub color: String,
     pub thread_id: i64,
+    pub thread_title: Option<String>,
     pub protocol: String,
     pub provider: ProviderId,
     pub model: String,
@@ -178,6 +179,9 @@ pub struct Core {
     pub dialog: Mutex<Option<PendingDialog>>,
     pub toast: Mutex<Option<ToastPayload>>,
     pub selections: Mutex<HashMap<u64, PendingSelection>>,
+    /// Serializes overlapping WebView hide/capture/restore sequences so concurrent captures do
+    /// not fight over window visibility.
+    pub capture_guard: Mutex<()>,
     pub mcp: tokio::sync::Mutex<Option<McpServer>>,
     pub ui: Mutex<UiState>,
     /// Bytes of the newest captures by media path, so a request never waits on the disk.
@@ -223,6 +227,7 @@ impl Core {
             dialog: Mutex::new(None),
             toast: Mutex::new(None),
             selections: Mutex::new(HashMap::new()),
+            capture_guard: Mutex::new(()),
             mcp: tokio::sync::Mutex::new(None),
             ui: Mutex::new(UiState::default()),
             media_cache: Mutex::new(VecDeque::new()),
@@ -266,6 +271,7 @@ impl Core {
             status,
             unread: w.unread,
             thread_id: w.thread_id,
+            thread_title: w.thread_title.clone(),
             protocol: w.protocol.clone(),
             provider: w.provider,
             model: w.model.clone(),

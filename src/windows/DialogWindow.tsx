@@ -13,6 +13,13 @@ export default function DialogWindow() {
   useSession();
   const [request, setRequest] = useState<DialogRequest | null>(null);
   const current = useRef<DialogRequest | null>(null);
+  const confirmBtn = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (request) {
+      confirmBtn.current?.focus();
+    }
+  }, [request?.id]);
 
   const respond = (confirmed: boolean) => {
     const req = current.current;
@@ -71,7 +78,7 @@ export default function DialogWindow() {
       </div>
       <div className="dialog__actions">
         {/* Keyed so each new request puts focus, and with it Enter, back on the confirm button. */}
-        <Button key={request.id} autoFocus variant="primary" onClick={() => respond(true)}>{request.confirmLabel}</Button>
+        <Button ref={confirmBtn} key={request.id} autoFocus variant="primary" onClick={() => respond(true)}>{request.confirmLabel}</Button>
         <Button onClick={() => respond(false)}>{request.cancelLabel}</Button>
       </div>
     </div>

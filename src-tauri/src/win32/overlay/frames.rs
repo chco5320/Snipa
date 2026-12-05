@@ -119,9 +119,23 @@ struct Part {
     sig: u64,
     /// Region currently applied (window coordinates), for the hollow windows.
     region: Option<Ring>,
+    /// Whether `WDA_EXCLUDEFROMCAPTURE` has been applied to this window.
+    excluded: bool,
 }
 
 impl Part {
+    fn ensure_excluded(&mut self, exclude: bool) {
+        if !exclude || self.excluded {
+            return;
+        }
+        unsafe {
+            match SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE) {
+                Ok(()) => self.excluded = true,
+                Err(err) => tracing::warn!("SetWindowDisplayAffinity failed for a frame window: {err}"),
+            }
+        }
+    }
+
     fn create(state_options_exclude: bool, id: u8, role: Role) -> Option<Self> {
         let mut ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         if matches!(role, Role::Tint | Role::Border) {
@@ -144,17 +158,20 @@ impl Part {
             )
             .ok()?;
             SetWindowLongPtrW(hwnd, SLOT_TAG, pack_tag(id, role));
-            if role == Role::Band {
-                // Alpha 1: invisible to the eye, but still a hit target (alpha 0 would not be).
-                SetWindowLongPtrW(hwnd, SLOT_COLOR, win::colorref([255, 255, 255]).0 as isize);
-                let _ = SetLayeredWindowAttributes(hwnd, win::colorref([0, 0, 0]), 1, LWA_ALPHA);
+            // Initialize the layered surface before calling `SetWindowDisplayAffinity`: Windows
+            // refuses `WDA_EXCLUDEFROMCAPTURE` with `ERROR_NOT_ENOUGH_MEMORY` (`0x80070008`) on
+            // uninitialized `WS_EX_LAYERED` windows.
+            if role.is_solid() {
+                let rgb = if role == Role::Band { [255, 255, 255] } else { [0, 0, 0] };
+                let alpha = if role == Role::Band { 1 } else { 0 };
+                SetWindowLongPtrW(hwnd, SLOT_COLOR, win::colorref(rgb).0 as isize);
+                let _ = SetLayeredWindowAttributes(hwnd, win::colorref([0, 0, 0]), alpha, LWA_ALPHA);
+            } else if let Some(empty) = tiny_skia::Pixmap::new(1, 1) {
+                let _ = win::present(hwnd, &empty, 0, 0);
             }
-            if state_options_exclude {
-                if let Err(err) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
-                    tracing::warn!("SetWindowDisplayAffinity failed for a frame window: {err}");
-                }
-            }
-            Some(Self { hwnd, rect: None, shown: false, sig: 0, region: None })
+            let mut part = Self { hwnd, rect: None, shown: false, sig: 0, region: None, excluded: false };
+            part.ensure_excluded(state_options_exclude);
+            Some(part)
         }
     }
 }
@@ -520,7 +537,8 @@ impl State {
     /// was last applied, so this is safe to call on every tick and every slider step.
     pub(super) fn reconcile(&mut self, id: u8) {
         let now = Instant::now();
-        let State { frames, fonts, hover, pressed, visible, click_capture, epoch, .. } = self;
+        let State { options, frames, fonts, hover, pressed, visible, click_capture, epoch, .. } = self;
+        let exclude = options.exclude_from_capture;
         let Some(frame) = frames.get_mut(&id) else { return };
         let animation_ms = now.saturating_duration_since(*epoch).as_millis() as u64;
 
@@ -581,6 +599,7 @@ impl State {
             }
             if show != part.shown {
                 if show {
+                    part.ensure_excluded(exclude);
                     to_show.push(part.hwnd);
                 } else {
                     to_hide.push(part.hwnd);

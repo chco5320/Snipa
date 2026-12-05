@@ -113,6 +113,7 @@ fn island_event_is_ours(core: &CoreRef) -> bool {
 
 /// The island moved or was resized: remember it (debounced, so a drag writes once).
 fn island_changed(core: &CoreRef, window: &tauri::Window, resized: bool) {
+    core.overlay.hide_tooltip();
     if resized && !island_event_is_ours(core) && !core.settings.get().island.collapsed {
         if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
             if size.width > 0 && size.height > 0 {
@@ -172,6 +173,7 @@ pub fn minimize(core: &CoreRef) {
         return;
     }
     persist_island(core);
+    core.overlay.hide_tooltip();
     core.overlay.cancel_selection();
     core.overlay.set_all_visible(false);
     let ids: Vec<u8> = core.windows.lock().keys().copied().collect();
@@ -242,6 +244,7 @@ pub async fn quit(core: &CoreRef) {
     }
     tracing::info!("quitting");
     persist_island(core);
+    core.overlay.hide_tooltip();
     core.overlay.cancel_selection();
     for generation in core.gens.lock().values() {
         generation.cancel.cancel();

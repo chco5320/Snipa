@@ -16,6 +16,8 @@
 .chat-header__space { align-self: stretch; }
 .chat-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; }
 .chat-title { margin: 0; min-width: 0; font-size: var(--text-body); font-weight: 600; line-height: 1.3; }
+.chat-title-form { flex: 1 1 auto; min-width: 0; max-width: 240px; }
+.chat-title-input { height: 28px; padding: 0 8px; font-size: var(--text-body); font-weight: 600; }
 .chat-actions { flex: none; display: flex; align-items: center; gap: 2px; }
 .menu-anchor { display: inline-flex; }
 
@@ -173,6 +175,7 @@
   overflow-x: auto;
 }
 .harness-tab {
+  flex: none;
   display: inline-flex; align-items: center; gap: 6px;
   max-width: 150px; height: 32px; padding: 0 8px 0 10px;
   border-radius: var(--radius) var(--radius) 0 0;
@@ -184,7 +187,16 @@
   color: var(--text);
 }
 .harness-tab__unread { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.harness-tab__form { min-width: 72px; max-width: 120px; }
+.harness-tab__input {
+  width: 100%; height: 22px; padding: 0 6px;
+  border: 1px solid var(--accent); border-radius: var(--radius-inner);
+  background: var(--bg-overlay); color: var(--text);
+  font-size: var(--text-meta); font-weight: 500;
+  user-select: text; cursor: text;
+}
 .harness-tab__close {
+  flex: none;
   display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
   color: var(--text-faint);
 }

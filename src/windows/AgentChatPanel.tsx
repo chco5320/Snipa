@@ -274,6 +274,18 @@ export default function AgentChatPanel(props?: AgentChatPanelProps) {
     exportThread: () => {
       if (threadRef.current !== null) api.exportThread(threadRef.current).then((path) => say(path ? `Exported to ${path}` : 'Exported'), fail);
     },
+    renameThread: (nextTitle: string) => {
+      const id = threadRef.current;
+      if (id === null) return;
+      api.renameThread(id, nextTitle).then((clean) => {
+        setThread((prev) => (prev && prev.id === id ? { ...prev, title: clean } : prev));
+        say(`Renamed thread to "${clean}"`);
+      }, fail);
+    },
+    copyThreadId: () => {
+      const id = threadRef.current;
+      if (id !== null) api.copyText(String(id)).then(() => say(`Copied thread ID ${id}`), fail);
+    },
     close: () => { api.closePanel(label).catch(fail); },
   };
 
@@ -331,7 +343,7 @@ export default function AgentChatPanel(props?: AgentChatPanelProps) {
   if (!settings) return null;
 
   const color = win?.color ?? thread?.color ?? 'var(--accent)';
-  const title = windowId !== null ? `Window ${windowId}` : thread?.title || 'Thread';
+  const title = windowId !== null ? (win?.threadTitle || `Window ${windowId}`) : thread?.title || 'Thread';
   const surface = { '--panel-alpha': String(settings.chat.panelOpacity) } as CSSProperties;
   const recording = win?.status === 'recording';
 
@@ -365,7 +377,7 @@ export default function AgentChatPanel(props?: AgentChatPanelProps) {
   return (
     <div className={embedded ? 'chat chat--embedded' : 'island chat'} style={surface} data-size={panel.size}>
       <Header
-        title={title} color={color} generating={generating} live={win} settings={settings} panelSize={panel.size}
+        title={title} threadId={threadId} color={color} generating={generating} live={win} settings={settings} panelSize={panel.size}
         provider={provider ?? settings.providers.defaultProvider} model={model ?? ''} protocol={win?.protocol ?? thread?.protocol ?? ''}
         hasAnswer={hasAnswer} menu={menu} setMenu={setMenu} actions={actions}
       />

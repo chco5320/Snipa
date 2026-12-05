@@ -177,6 +177,7 @@ pub async fn toggle_fullscreen(core: Core<'_>) -> IpcResult<FullscreenOutcome> {
 
 #[tauri::command]
 pub async fn set_island_collapsed(core: Core<'_>, collapsed: bool) -> IpcResult<()> {
+    core.overlay.hide_tooltip();
     let settings = core.settings.update(|s| s.island.collapsed = collapsed)?;
     lifecycle::sync_island(&core);
     core.emit(EVT_SETTINGS, settings);
@@ -316,6 +317,11 @@ pub async fn new_thread(core: Core<'_>, window_id: u8) -> IpcResult<i64> {
 }
 
 #[tauri::command]
+pub async fn rename_thread(core: Core<'_>, thread_id: i64, title: String) -> IpcResult<String> {
+    sessions::rename_thread(&core, thread_id, &title)
+}
+
+#[tauri::command]
 pub async fn open_panel(core: Core<'_>, window_id: u8) -> IpcResult<()> {
     sessions::open_panel(&core, window_id)
 }
@@ -412,6 +418,63 @@ pub async fn install_update(core: Core<'_>) -> IpcResult<()> {
 #[tauri::command]
 pub async fn take_focus(window: WebviewWindow) -> IpcResult<()> {
     webviews::give_keyboard(&window);
+    Ok(())
+}
+
+/// Show a native topmost tooltip anchored to a CSS-pixel rect inside `window` so hover labels
+/// protrude past narrow island borders without clipping to the WebView viewport.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn show_tooltip(
+    core: Core<'_>,
+    window: WebviewWindow,
+    anchor_x: f64,
+    anchor_y: f64,
+    anchor_w: f64,
+    anchor_h: f64,
+    text: String,
+    shortcut: Option<String>,
+    side: String,
+) -> IpcResult<()> {
+    if text.trim().is_empty()
+        || !anchor_x.is_finite()
+        || !anchor_y.is_finite()
+        || !anchor_w.is_finite()
+        || !anchor_h.is_finite()
+    {
+        core.overlay.hide_tooltip();
+        return Ok(());
+    }
+    let origin = window
+        .inner_position()
+        .or_else(|_| window.outer_position())
+        .map_err(crate::ipc::IpcError::internal)?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let anchor = crate::ipc::PhysRect::new(
+        origin.x + (anchor_x * scale).round() as i32,
+        origin.y + (anchor_y * scale).round() as i32,
+        (anchor_w * scale).round().max(1.0) as i32,
+        (anchor_h * scale).round().max(1.0) as i32,
+    );
+    let dark = match core.settings.get().theme {
+        crate::ipc::Theme::Dark => true,
+        crate::ipc::Theme::Light => false,
+        crate::ipc::Theme::System => winutil::system_dark(),
+    };
+    core.overlay.show_tooltip(
+        anchor,
+        text,
+        shortcut,
+        crate::win32::overlay::TooltipSide::parse(&side),
+        dark,
+    );
+    Ok(())
+}
+
+/// Hide the native topmost tooltip if one is visible.
+#[tauri::command]
+pub async fn hide_tooltip(core: Core<'_>) -> IpcResult<()> {
+    core.overlay.hide_tooltip();
     Ok(())
 }
 
@@ -779,6 +842,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         stop_generation,
         retry_turn,
         new_thread,
+        rename_thread,
         open_panel,
         open_harness,
         open_thread,
@@ -794,6 +858,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         check_for_update,
         install_update,
         take_focus,
+        show_tooltip,
+        hide_tooltip,
         get_snip,
         get_toast,
         dismiss_toast,

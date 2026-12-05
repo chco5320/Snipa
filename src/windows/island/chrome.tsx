@@ -1,7 +1,7 @@
 /** Window chrome shared by the WS-5 views: native move and edge resize of the undecorated window. */
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { isTauri } from '../../lib/ipc';
+import { api, isTauri } from '../../lib/ipc';
 import './chrome.css';
 
 export type ResizeDir = 'North' | 'South' | 'East' | 'West' | 'NorthEast' | 'NorthWest' | 'SouthEast' | 'SouthWest';
@@ -9,12 +9,14 @@ export type ResizeDir = 'North' | 'South' | 'East' | 'West' | 'NorthEast' | 'Nor
 /** Hand the window to the OS move loop. A no-op in a plain browser. */
 export function startWindowDrag(): void {
   if (!isTauri) return;
+  void api.hideTooltip();
   getCurrentWindow().startDragging().catch((e) => console.error('Window drag failed', e));
 }
 
 /** Hand the window to the OS resize loop from one edge or corner. A no-op in a plain browser. */
 export function startWindowResize(dir: ResizeDir): void {
   if (!isTauri) return;
+  void api.hideTooltip();
   getCurrentWindow().startResizeDragging(dir).catch((e) => console.error('Window resize failed', e));
 }
 
