@@ -76,6 +76,9 @@ pub async fn apply_settings(core: &CoreRef, mut new: Settings) -> IpcResult<Sett
     if saved.history.retention_days != old.history.retention_days {
         apply_retention(core);
     }
+    if saved.pruning != old.pruning && saved.pruning.is_enabled() {
+        spawn_pruning(core);
+    }
     core.emit(EVT_SETTINGS, saved.clone());
     if recoloured || saved.hotkeys != old.hotkeys {
         core.emit_windows();
@@ -94,6 +97,190 @@ pub fn apply_retention(core: &CoreRef) {
         Ok(_) => {}
         Err(e) => tracing::warn!("retention: {e}"),
     }
+}
+
+/// Run configured snip / temp / folder pruning in the background (no-op if all limits are 0).
+pub fn spawn_pruning(core: &CoreRef) {
+    if !core.settings.get().pruning.is_enabled() {
+        return;
+    }
+    let core = core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = apply_pruning(&core);
+        if removed > 0 {
+            tracing::info!(removed, "pruned snips/files");
+        }
+    });
+}
+
+/// True only for files that Snipa itself generated in a capture or screenshots folder.
+/// Never matches `snipa.md` or arbitrary user files.
+pub(crate) fn is_prunable_folder_file(file_name: &str) -> bool {
+    if file_name.eq_ignore_ascii_case("snipa.md") {
+        return false;
+    }
+    // Folder Actions captures: `snip-0001.png` / `snip-0001.md`
+    if let Some(rest) = file_name.strip_prefix("snip-") {
+        if let Some((digits, ext)) = rest.split_once('.') {
+            if !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && (ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("md"))
+            {
+                return true;
+            }
+        }
+    }
+    // Plain Window folder copies: `20261205-141502-123-Window-1-a1b2c3.png`
+    if file_name.len() > 20
+        && file_name[..8].bytes().all(|b| b.is_ascii_digit())
+        && file_name.contains("-Window-")
+        && file_name.to_ascii_lowercase().ends_with(".png")
+    {
+        return true;
+    }
+    // Classic auto-saved screenshots: `Screenshot 2026-12-05 141502.png`
+    if file_name.starts_with("Screenshot ") && file_name.to_ascii_lowercase().ends_with(".png") {
+        return true;
+    }
+    false
+}
+
+/// Prune Snipa-created files inside `dir` by age (`max_age_days`, 0 = off) and/or count (`max_files`, 0 = off).
+/// Returns how many files were deleted.
+pub(crate) fn prune_folder_dir(dir: &std::path::Path, now: std::time::SystemTime, max_age_days: u32, max_files: u32) -> u32 {
+    if max_age_days == 0 && max_files == 0 {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !is_prunable_folder_file(name) {
+            continue;
+        }
+        let mtime = entry.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(std::time::UNIX_EPOCH);
+        files.push((path, mtime));
+    }
+    // Newest first so keeping the first `max_files` preserves the most recent captures.
+    files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+
+    let cutoff = if max_age_days > 0 {
+        now.checked_sub(Duration::from_secs(u64::from(max_age_days) * 86_400))
+    } else {
+        None
+    };
+
+    let mut removed = 0u32;
+    let mut kept = 0u32;
+    for (path, mtime) in files {
+        let too_old = cutoff.is_some_and(|c| mtime < c);
+        let over_limit = max_files > 0 && kept >= max_files;
+        if too_old || over_limit {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        } else {
+            kept += 1;
+        }
+    }
+    removed
+}
+
+/// Apply all configured pruning rules (snips, temp/orphaned media files, and attached capture folders).
+/// Returns total number of items/files removed.
+pub fn apply_pruning(core: &CoreRef) -> u32 {
+    let settings = core.settings.get();
+    let p = &settings.pruning;
+    if !p.is_enabled() {
+        return 0;
+    }
+    let mut total = 0u32;
+    let mut history_changed = false;
+
+    // 1. Classic / random snips in DB + internal media (+ optional saved screenshots copy)
+    if p.snips_max_age_days > 0 || p.snips_max_count > 0 {
+        match core.db.prune_snips(p.snips_max_age_days, p.snips_max_count) {
+            Ok((internal_paths, saved_paths, count)) if count > 0 => {
+                core.remove_media(&internal_paths);
+                if p.prune_saved_snip_copies {
+                    for saved in saved_paths {
+                        let path = std::path::Path::new(&saved);
+                        if path.is_file() {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
+                }
+                total += count as u32;
+                history_changed = true;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("prune snips: {e}"),
+        }
+    }
+
+    // 2. Orphaned / temp files under `<data>/media/{captures,clips,snips}`
+    if p.temp_max_age_days > 0 {
+        if let Ok(referenced) = core.db.referenced_media_keys() {
+            let now = std::time::SystemTime::now();
+            let cutoff = now.checked_sub(Duration::from_secs(u64::from(p.temp_max_age_days) * 86_400));
+            for dir in [core.paths.captures(), core.paths.clips(), core.paths.snips()] {
+                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let key = path.to_string_lossy().replace('/', "\\").to_lowercase();
+                    if referenced.contains(&key) {
+                        continue;
+                    }
+                    let mtime = entry.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(std::time::UNIX_EPOCH);
+                    if cutoff.is_some_and(|c| mtime < c) && std::fs::remove_file(&path).is_ok() {
+                        total += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Snipa-created files in attached/known capture folders
+    if p.folder_max_age_days > 0 || p.folder_max_files > 0 {
+        let mut dirs: std::collections::HashMap<String, std::path::PathBuf> = std::collections::HashMap::new();
+        let mut add_dir = |raw: &str| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let key = normalize_folder_key(trimmed);
+            dirs.entry(key).or_insert_with(|| std::path::PathBuf::from(trimmed));
+        };
+        for kf in &settings.folders {
+            add_dir(&kf.path);
+        }
+        for preset in &settings.window_presets {
+            if let Some(d) = &preset.save_dir {
+                add_dir(d);
+            }
+        }
+        for w in core.windows.lock().values() {
+            if let Some(d) = &w.save_dir {
+                add_dir(d);
+            }
+        }
+        let now = std::time::SystemTime::now();
+        for dir in dirs.values() {
+            total += prune_folder_dir(dir, now, p.folder_max_age_days, p.folder_max_files);
+        }
+    }
+
+    if history_changed {
+        core.emit(EVT_HISTORY, ());
+    }
+    total
 }
 
 // ── Island geometry ─────────────────────────────────────────────────────────────────────────

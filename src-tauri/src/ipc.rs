@@ -565,6 +565,36 @@ impl Default for HistorySettings {
     }
 }
 
+/// Optional automatic pruning for random snips, temp media files and capture folders.
+/// Every limit defaults to 0 / false so nothing is pruned unless explicitly enabled.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct PruningSettings {
+    /// Prune classic/random snips older than this many days (0 = off).
+    pub snips_max_age_days: u32,
+    /// Keep at most this many classic/random snips (0 = unlimited).
+    pub snips_max_count: u32,
+    /// When pruning classic snips, also delete their auto-saved copies in the screenshots folder.
+    pub prune_saved_snip_copies: bool,
+    /// Prune orphaned/temp files in Snipa's media folder older than this many days (0 = off).
+    pub temp_max_age_days: u32,
+    /// Prune Snipa-created files in attached capture folders older than this many days (0 = off).
+    pub folder_max_age_days: u32,
+    /// Keep at most this many Snipa-created files per attached capture folder (0 = unlimited).
+    pub folder_max_files: u32,
+}
+
+impl PruningSettings {
+    pub fn is_enabled(&self) -> bool {
+        self.snips_max_age_days > 0
+            || self.snips_max_count > 0
+            || self.temp_max_age_days > 0
+            || self.folder_max_age_days > 0
+            || self.folder_max_files > 0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
@@ -715,6 +745,7 @@ pub struct Settings {
     pub default_protocol: String,
     pub privacy: PrivacySettings,
     pub history: HistorySettings,
+    pub pruning: PruningSettings,
     pub mcp: McpSettings,
     pub send_to: SendTo,
     pub send_to_config: SendToConfig,
@@ -749,6 +780,7 @@ impl Default for Settings {
             default_protocol: "fast-answer".into(),
             privacy: PrivacySettings::default(),
             history: HistorySettings::default(),
+            pruning: PruningSettings::default(),
             mcp: McpSettings::default(),
             send_to: SendTo::Clipboard,
             send_to_config: SendToConfig::default(),
@@ -775,6 +807,11 @@ impl Settings {
             self.classic.delay_s = 0;
         }
         self.recording.duration_s = self.recording.duration_s.clamp(1, self.recording.cap.max_seconds.max(1));
+        self.pruning.snips_max_age_days = self.pruning.snips_max_age_days.min(3650);
+        self.pruning.snips_max_count = self.pruning.snips_max_count.min(10_000);
+        self.pruning.temp_max_age_days = self.pruning.temp_max_age_days.min(3650);
+        self.pruning.folder_max_age_days = self.pruning.folder_max_age_days.min(3650);
+        self.pruning.folder_max_files = self.pruning.folder_max_files.min(10_000);
         let defaults = Settings::default();
         self.window_presets.truncate(MAX_WINDOWS);
         while self.window_presets.len() < MAX_WINDOWS {
@@ -1013,6 +1050,9 @@ pub struct Turn {
     pub media: Vec<MediaRef>,
     /// Encoded clip for `Recording` turns.
     pub clip_path: Option<String>,
+    /// File created in the Window's save folder when this capture was taken, if any.
+    #[serde(default)]
+    pub saved_path: Option<String>,
     pub status: TurnStatus,
     pub error: Option<String>,
     /// Model that produced an `Answer` turn.

@@ -1,6 +1,6 @@
 [package]
 name = "snipa"
-version = "0.2.1"
+version = "0.2.2"
 description = "AI-native Windows 11 snipping tool with multi-window live regions"
 authors = ["Chase Cowan"]
 license = "PolyForm-Noncommercial-1.0.0"

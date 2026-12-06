@@ -573,6 +573,7 @@ fn answer_turn(model: &str, parent_turn_id: Option<i64>) -> NewTurn {
         text: String::new(),
         media: Vec::new(),
         clip_path: None,
+        saved_path: None,
         status: TurnStatus::Pending,
         model: Some(model.to_string()),
         parent_turn_id,
@@ -605,7 +606,7 @@ pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
     let size = bytes.len();
     core.cache_media(media.path.clone(), bytes.clone());
 
-    let (folder_output, folder_ai_context, run_ai) = if let Some((loaded, ocr_text)) = grabbed.folder {
+    let (folder_output, folder_ai_context, run_ai, saved_path) = if let Some((loaded, ocr_text)) = grabbed.folder {
         let save_dir = snap.save_dir.clone().unwrap_or_default();
         let bytes_for_folder = bytes.clone();
         let config = loaded.config;
@@ -630,37 +631,44 @@ pub async fn capture_window(core: &CoreRef, id: u8) -> IpcResult<()> {
                 tracing::error!("saving capture failed: {e}");
             }
         });
+        let saved_str = written.path.to_string_lossy().into_owned();
         let ai_ctx = config.ai.then_some(loaded.body);
         let out_path = config.ai.then_some(written.path);
-        (out_path, ai_ctx, config.ai)
+        (out_path, ai_ctx, config.ai, Some(saved_str))
     } else {
         // The request is served from the cache; the disk write happens beside it.
-        let copy_dir = snap.save_dir.clone();
+        // Precompute the folder copy path synchronously (pure string formatting, zero I/O)
+        // so the turn records the static filename without adding any latency to inference.
+        let copy_target = snap.save_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|dir| {
+            let dir_path = std::path::PathBuf::from(dir);
+            let copy_path = Paths::unique_file(&dir_path, &format!("Window-{id}"), "png");
+            (dir_path, copy_path)
+        });
+        let saved_str = copy_target.as_ref().map(|(_, p)| p.to_string_lossy().into_owned());
         let internal_path = path.clone();
         let bytes_for_disk = bytes.clone();
         tauri::async_runtime::spawn_blocking(move || {
             if let Err(e) = std::fs::write(&internal_path, &*bytes_for_disk) {
                 tracing::error!("saving capture failed: {e}");
             }
-            if let Some(dir) = copy_dir {
-                let dir_path = std::path::Path::new(&dir);
-                if let Err(e) = std::fs::create_dir_all(dir_path) {
+            if let Some((dir_path, copy_path)) = copy_target {
+                if let Err(e) = std::fs::create_dir_all(&dir_path) {
                     tracing::warn!("creating Window {id} capture folder failed: {e}");
-                } else {
-                    let copy_path = Paths::unique_file(dir_path, &format!("Window-{id}"), "png");
-                    if let Err(e) = std::fs::write(&copy_path, &*bytes_for_disk) {
-                        tracing::warn!("saving Window {id} capture copy failed: {e}");
-                    }
+                } else if let Err(e) = std::fs::write(&copy_path, &*bytes_for_disk) {
+                    tracing::warn!("saving Window {id} capture copy failed: {e}");
                 }
             }
         });
-        (None, None, true)
+        (None, None, true, saved_str)
     };
 
     let user_turn_id = core.db.add_turn(
         snap.thread_id,
-        NewTurn { role: Role::User, kind: TurnKind::Capture, text: String::new(), media: vec![media], clip_path: None, status: TurnStatus::Done, model: None, parent_turn_id: None },
+        NewTurn { role: Role::User, kind: TurnKind::Capture, text: String::new(), media: vec![media], clip_path: None, saved_path, status: TurnStatus::Done, model: None, parent_turn_id: None },
     )?;
+    if settings.pruning.is_enabled() {
+        super::lifecycle::spawn_pruning(core);
+    }
     {
         let mut metrics = core.metrics.lock();
         metrics.capture_encode_ms = Some(encode_ms);
@@ -1414,6 +1422,7 @@ pub fn send_followup(
             text: full_text,
             media,
             clip_path: None,
+            saved_path: None,
             status: TurnStatus::Done,
             model: None,
             parent_turn_id,
@@ -1449,6 +1458,90 @@ pub fn stop_generation(core: &CoreRef, thread_id: i64) {
     for generation in core.gens.lock().values().filter(|g| g.thread_id == thread_id) {
         generation.cancel.cancel();
     }
+}
+
+/// Cancel a single in-flight assistant turn without affecting other generations in the thread.
+pub fn stop_turn(core: &CoreRef, turn_id: i64) {
+    if let Some(generation) = core.gens.lock().get(&turn_id) {
+        generation.cancel.cancel();
+    }
+}
+
+/// Delete a snip/card (its user turn, its answers, and any linked follow-ups), cancelling any
+/// in-flight generation for those turns and removing both internal media and its folder file.
+pub fn delete_turn(core: &CoreRef, turn_id: i64) -> IpcResult<()> {
+    let target = core.db.get_turn(turn_id)?.ok_or_else(|| IpcError::not_found("turn"))?;
+    let thread = core.db.get_thread(target.thread_id)?.ok_or_else(|| IpcError::not_found("thread"))?;
+    let mut ids = Vec::new();
+    if target.role == Role::User {
+        let mut collecting_answers = false;
+        for t in &thread.turns {
+            if t.id == turn_id {
+                ids.push(t.id);
+                collecting_answers = true;
+                continue;
+            }
+            if t.parent_turn_id == Some(turn_id) {
+                ids.push(t.id);
+                continue;
+            }
+            if collecting_answers {
+                if t.role == Role::Assistant && t.parent_turn_id.is_none() {
+                    ids.push(t.id);
+                } else if t.parent_turn_id.is_none() {
+                    collecting_answers = false;
+                }
+            }
+        }
+    } else {
+        ids.push(turn_id);
+    }
+
+    // Cancel and detach any in-flight generations belonging to the deleted turns first, so their
+    // background tasks exit quietly without trying to update deleted rows.
+    let mut cancelled_ids = Vec::new();
+    {
+        let mut gens = core.gens.lock();
+        for &id in &ids {
+            if let Some(old) = gens.remove(&id) {
+                old.cancel.cancel();
+                cancelled_ids.push(id);
+            }
+        }
+    }
+    for id in cancelled_ids {
+        core.emit(EVT_STREAM, StreamEvent::End { thread_id: thread.id, turn_id: id, status: TurnStatus::Cancelled, error: None });
+    }
+
+    // If Quick-Context is currently open for this user turn, dismiss it.
+    let qc_window = core
+        .windows
+        .lock()
+        .values()
+        .find(|w| w.qc.as_ref().is_some_and(|q| q.capture.user_turn_id == turn_id))
+        .map(|w| w.id);
+    if let Some(wid) = qc_window {
+        qc_close(core, wid);
+    }
+
+    let (media_paths, saved_paths) = core.db.delete_turns(&ids)?;
+    core.remove_media(&media_paths);
+    for saved in saved_paths {
+        let p = std::path::Path::new(&saved);
+        if p.is_file() {
+            if let Err(e) = std::fs::remove_file(p) {
+                tracing::warn!(path = %p.display(), "deleting saved snip file failed: {e}");
+            }
+        }
+    }
+
+    let window_id = core.window_for_thread(thread.id);
+    if let Some(wid) = window_id {
+        sync_window(core, wid);
+    }
+    core.emit(EVT_THREAD, ThreadChanged { thread_id: thread.id, window_id });
+    core.emit(EVT_HISTORY, ());
+    Ok(())
 }
 
 pub(crate) fn is_default_thread_title(title: &str) -> bool {
@@ -1858,7 +1951,7 @@ async fn dispatch_recording(core: &CoreRef, id: u8, snap: WindowSnapshot, clip: 
     }
     let user_turn_id = core.db.add_turn(
         snap.thread_id,
-        NewTurn { role: Role::User, kind: TurnKind::Recording, text: String::new(), media: refs, clip_path, status: TurnStatus::Done, model: None, parent_turn_id: None },
+        NewTurn { role: Role::User, kind: TurnKind::Recording, text: String::new(), media: refs, clip_path, saved_path: None, status: TurnStatus::Done, model: None, parent_turn_id: None },
     )?;
     {
         let mut cache = core.fresh_recordings.lock();

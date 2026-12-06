@@ -237,6 +237,7 @@ fn setup(app: AppHandle, paths: Paths) -> anyhow::Result<()> {
         }
     }
     lifecycle::apply_retention(&core);
+    lifecycle::spawn_pruning(&core);
     if let Err(e) = tray::build(&app) {
         tracing::warn!("tray icon: {e}");
     }

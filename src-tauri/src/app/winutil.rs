@@ -158,6 +158,17 @@ pub fn open_path(path: &Path) -> anyhow::Result<()> {
     shell_open(&wide_path(path))
 }
 
+/// Open Windows File Explorer with `path` selected/highlighted.
+pub fn reveal_in_explorer(path: &Path) -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let normalized = path.to_string_lossy().replace('/', "\\");
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{normalized}\""))
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("Could not open File Explorer: {e}"))?;
+    Ok(())
+}
+
 fn shell_open(target: &[u16]) -> anyhow::Result<()> {
     let result = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL) };
     // ShellExecute returns a value greater than 32 on success.

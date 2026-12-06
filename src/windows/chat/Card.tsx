@@ -2,7 +2,7 @@
  *  plus any snip-linked follow-ups nested in a collapsible dropdown underneath. */
 import { memo, useEffect, useState } from 'react';
 import { useStore } from 'zustand';
-import { ChevronDown, ChevronRight, Eye, EyeOff, Link2, RotateCcw, TextQuote } from 'lucide-react';
+import { ChevronDown, ChevronRight, Eye, EyeOff, FolderOpen, Link2, RotateCcw, Square, TextQuote, Trash2 } from 'lucide-react';
 import { mediaUrl } from '../../lib/ipc';
 import type { MediaRef, Turn, TurnStatus } from '../../lib/types';
 import { Button, IconButton, Spinner } from '../../ui/kit';
@@ -11,6 +11,16 @@ import type { ChatStore } from './store';
 import { type Card, clipTime, clockTime, shortAnswer } from './text';
 
 const isOpen = (status: TurnStatus) => status === 'pending' || status === 'streaming';
+
+function isLocalPath(path: string | null | undefined): path is string {
+  return Boolean(path && !path.startsWith('data:') && !path.startsWith('http://') && !path.startsWith('https://'));
+}
+
+function staticFileLabel(path: string | null): string | null {
+  if (!isLocalPath(path)) return null;
+  const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  return name ? `~/${name}` : null;
+}
 
 /** An answer turn as it reads right now: the stream wins over the fetched row while it runs. */
 export function useAnswer(chat: ChatStore, turn: Turn): { text: string; status: TurnStatus; error: string | null } {
@@ -71,25 +81,45 @@ function Thumb({ media, label, onEnlarge }: { media: MediaRef; label: string; on
   );
 }
 
-export const CaptureCard = memo(function CaptureCard({ card, chat, hidden, linked, onToggle, onLink, onEnlarge, onRetry }: {
+export const CaptureCard = memo(function CaptureCard({ card, chat, hidden, linked, onToggle, onLink, onStop, onDelete, onReveal, onEnlarge, onRetry }: {
   card: Card;
   chat: ChatStore;
   hidden: boolean;
   linked?: boolean;
   onToggle: (key: number) => void;
   onLink?: (card: Card) => void;
+  onStop?: (turnIds: number[]) => void;
+  onDelete?: (card: Card) => void;
+  onReveal?: (path: string) => void;
   onEnlarge: (media: MediaRef) => void;
   onRetry: (turnId: number) => void;
 }) {
   const user = card.user;
   // A first answer that Quick-Context cancelled before it said anything is not worth a row.
   const answers = card.answers.filter((a, i) => !(a.status === 'cancelled' && !a.text && i < card.answers.length - 1));
+  const allAnswers = [...card.answers, ...card.replies.flatMap((r) => r.answers)];
+  const activeKey = useStore(chat.store, (s) =>
+    allAnswers
+      .filter((a) => isOpen(s.live[a.id]?.status ?? a.status))
+      .map((a) => a.id)
+      .join(','),
+  );
+  const activeIds = activeKey ? activeKey.split(',').map(Number) : [];
+  const thinking = activeIds.length > 0;
   const kind = user?.kind === 'capture'
     ? (card.captureIndex ? `Capture #${card.captureIndex}` : 'Capture')
     : user?.kind === 'recording'
       ? (card.captureIndex ? `Recording #${card.captureIndex}` : 'Recording')
       : null;
   const canLink = Boolean(onLink && user && (user.kind === 'capture' || user.kind === 'recording'));
+  const revealPath = isLocalPath(user?.savedPath)
+    ? user.savedPath
+    : isLocalPath(user?.media[0]?.path)
+      ? user.media[0].path
+      : isLocalPath(user?.clipPath)
+        ? user.clipPath
+        : null;
+  const fileLabel = staticFileLabel(revealPath);
   const replyCount = card.replies.length;
   const [repliesOpen, setRepliesOpen] = useState(true);
 
@@ -110,22 +140,49 @@ export const CaptureCard = memo(function CaptureCard({ card, chat, hidden, linke
               <time dateTime={new Date(user.createdAt).toISOString()}>{clockTime(user.createdAt)}</time>
             </p>
           )}
+          {fileLabel && (
+            <p className="card__file mono truncate" title={revealPath ?? undefined}>{fileLabel}</p>
+          )}
         </div>
-        {canLink && (
-          <IconButton
-            size="sm"
-            tip={linked ? 'Unlink follow-up from this snip' : 'Link follow-up to this snip'}
-            pressed={linked}
-            onClick={() => onLink?.(card)}
-          >
-            <Link2 size={16} strokeWidth={1.75} />
-          </IconButton>
-        )}
-        {answers.length > 0 && (
-          <IconButton size="sm" tip={hidden ? 'Show answer' : 'Hide answer'} aria-expanded={!hidden} onClick={() => onToggle(card.key)}>
-            {hidden ? <EyeOff size={16} strokeWidth={1.75} /> : <Eye size={16} strokeWidth={1.75} />}
-          </IconButton>
-        )}
+        <div className="card__actions">
+          {onStop && (answers.length > 0 || user?.kind === 'capture' || user?.kind === 'recording') && (
+            <IconButton
+              size="sm"
+              className="card__stop"
+              data-active={thinking ? 'true' : undefined}
+              tip={thinking ? 'Stop generating' : 'Not generating'}
+              disabled={!thinking}
+              onClick={() => onStop(activeIds)}
+            >
+              <Square size={12} strokeWidth={1.75} fill="currentColor" />
+            </IconButton>
+          )}
+          {revealPath && onReveal && (
+            <IconButton size="sm" tip="Show in File Explorer" onClick={() => onReveal(revealPath)}>
+              <FolderOpen size={16} strokeWidth={1.75} />
+            </IconButton>
+          )}
+          {canLink && (
+            <IconButton
+              size="sm"
+              tip={linked ? 'Unlink follow-up from this snip' : 'Link follow-up to this snip'}
+              pressed={linked}
+              onClick={() => onLink?.(card)}
+            >
+              <Link2 size={16} strokeWidth={1.75} />
+            </IconButton>
+          )}
+          {answers.length > 0 && (
+            <IconButton size="sm" tip={hidden ? 'Show answer' : 'Hide answer'} aria-expanded={!hidden} onClick={() => onToggle(card.key)}>
+              {hidden ? <EyeOff size={16} strokeWidth={1.75} /> : <Eye size={16} strokeWidth={1.75} />}
+            </IconButton>
+          )}
+          {onDelete && (
+            <IconButton size="sm" variant="danger" tip="Delete snip" onClick={() => onDelete(card)}>
+              <Trash2 size={16} strokeWidth={1.75} />
+            </IconButton>
+          )}
+        </div>
       </div>
       {user?.kind === 'recording' && (user.media.length > 0 || user.clipPath) && (
         <div className="card__recording">

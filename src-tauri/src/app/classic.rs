@@ -145,6 +145,9 @@ pub async fn store_snip(core: &CoreRef, frame: Frame, mode: ClassicMode) -> IpcR
         webviews::show_toast(core);
         core.emit(EVT_TOAST, payload);
     }
+    if core.settings.get().pruning.is_enabled() {
+        super::lifecycle::spawn_pruning(core);
+    }
     core.emit(EVT_HISTORY, ());
     tracing::info!(snip = snip.id, ?mode, "snip stored");
     Ok(snip)
@@ -297,11 +300,11 @@ pub async fn ask_ai(core: &CoreRef, snip_id: i64) -> IpcResult<()> {
     blocking(move || std::fs::write(&path, &*bytes)).await?.map_err(io)?;
     core.db.add_turn(
         thread_id,
-        NewTurn { role: Role::User, kind: TurnKind::Capture, text: String::new(), media: vec![media], clip_path: None, status: TurnStatus::Done, model: None, parent_turn_id: None },
+        NewTurn { role: Role::User, kind: TurnKind::Capture, text: String::new(), media: vec![media], clip_path: None, saved_path: snip.saved_path.clone(), status: TurnStatus::Done, model: None, parent_turn_id: None },
     )?;
     let answer_turn_id = core.db.add_turn(
         thread_id,
-        NewTurn { role: Role::Assistant, kind: TurnKind::Answer, text: String::new(), media: Vec::new(), clip_path: None, status: TurnStatus::Pending, model: Some(model.clone()), parent_turn_id: None },
+        NewTurn { role: Role::Assistant, kind: TurnKind::Answer, text: String::new(), media: Vec::new(), clip_path: None, saved_path: None, status: TurnStatus::Pending, model: Some(model.clone()), parent_turn_id: None },
     )?;
     sessions::open_thread(core, thread_id)?;
     sessions::start_generation(core, GenRequest { thread_id, window_id: None, answer_turn_id, provider, model, protocol, deliver: false, trigger: None, folder_context: None, folder_output: None });

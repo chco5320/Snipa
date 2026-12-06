@@ -24,7 +24,7 @@ const NOTICE_MS = 4000;
 
 /** A stand-in row for a streaming answer the fetched thread does not hold yet. */
 function placeholderAnswer(id: number, threadId: number): Turn {
-  return { id, threadId, role: 'assistant', kind: 'answer', text: '', media: [], clipPath: null, status: 'pending', error: null, model: null, parentTurnId: null, createdAt: 0 };
+  return { id, threadId, role: 'assistant', kind: 'answer', text: '', media: [], clipPath: null, savedPath: null, status: 'pending', error: null, model: null, parentTurnId: null, createdAt: 0 };
 }
 
 /** Status word and first line of the latest answer, for the tiny pill and the collapsed tab. */
@@ -243,6 +243,17 @@ export default function AgentChatPanel(props?: AgentChatPanelProps) {
     setToggled((prev) => ({ ...prev, [key]: !(key in prev ? prev[key] : initialHidden.current.get(key) ?? false) }));
   }, []);
   const retry = useCallback((turnId: number) => { api.retryTurn(turnId).catch(fail); }, [fail]);
+  const stopCard = useCallback((turnIds: number[]) => {
+    for (const id of turnIds) api.stopTurn(id).catch(fail);
+  }, [fail]);
+  const deleteCard = useCallback((card: { key: number }) => {
+    api.deleteTurn(card.key).then(() => {
+      setLinkedTurnId((prev) => (prev === card.key ? null : prev));
+    }, fail);
+  }, [fail]);
+  const revealFile = useCallback((path: string) => {
+    api.revealFile(path).catch(fail);
+  }, [fail]);
 
   const setSaveDir = useCallback((dir: string | null) => {
     if (windowId === null) return;
@@ -409,6 +420,9 @@ export default function AgentChatPanel(props?: AgentChatPanelProps) {
                 linked={linkedTurnId === card.key}
                 onToggle={toggleCard}
                 onLink={(c) => setLinkedTurnId((prev) => (prev === c.key ? null : c.key))}
+                onStop={stopCard}
+                onDelete={deleteCard}
+                onReveal={revealFile}
                 onEnlarge={setEnlarged}
                 onRetry={retry}
               />

@@ -148,6 +148,10 @@ export const api = {
   sendFollowup: (threadId: number, text: string, model?: ModelChoice, parentTurnId?: number | null, attachments?: string[]) =>
     call<void>('send_followup', { threadId, text, model, parentTurnId: parentTurnId ?? null, attachments }),
   stopGeneration: (threadId: number) => call<void>('stop_generation', { threadId }),
+  /** Cancel a single in-flight answer turn without affecting other snips in the thread. */
+  stopTurn: (turnId: number) => call<void>('stop_turn', { turnId }),
+  /** Delete a snip/card (its user turn, answers, linked replies, and folder file). */
+  deleteTurn: (turnId: number) => call<void>('delete_turn', { turnId }),
   /** Re-run a failed or cancelled answer turn with the same input. */
   retryTurn: (turnId: number) => call<void>('retry_turn', { turnId }),
   /** New Thread / Clear Context for a live Window. Resolves with the new thread id. */
@@ -220,6 +224,8 @@ export const api = {
   deleteHistoryItem: (kind: HistoryKind, id: number) => call<void>('delete_history_item', { kind, id }),
   /** One-click purge. Resolves with how many items were removed. */
   purgeHistory: () => call<number>('purge_history'),
+  /** Run configured snip & file pruning now. Resolves with how many items/files were removed. */
+  pruneNow: () => call<number>('prune_now'),
 
   // ── Recording cap, dialogs, MCP ─────────────────────────────────────────────────────────
   /** Answer the hardware permission question; resolves with the cap now in force. */
@@ -234,6 +240,8 @@ export const api = {
   pickFiles: (title: string) => call<string[]>('pick_files', { title }),
   /** Open a local folder in File Explorer. */
   openFolder: (path: string) => call<void>('open_folder', { path }),
+  /** Open File Explorer with this file selected/highlighted. */
+  revealFile: (path: string) => call<void>('reveal_file', { path }),
   /** Pick (or name) a Markdown file with the native dialog. */
   pickMarkdownFile: (title: string) => call<string | null>('pick_markdown_file', { title }),
 } as const;

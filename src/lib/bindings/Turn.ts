@@ -8,7 +8,11 @@ export type Turn = { id: number, threadId: number, role: Role, kind: TurnKind, t
 /**
  * Encoded clip for `Recording` turns.
  */
-clipPath: string | null, status: TurnStatus, error: string | null, 
+clipPath: string | null, 
+/**
+ * File created in the Window's save folder when this capture was taken, if any.
+ */
+savedPath: string | null, status: TurnStatus, error: string | null, 
 /**
  * Model that produced an `Answer` turn.
  */

@@ -54,6 +54,7 @@ export function defaultSettings(): Settings {
     defaultProtocol: 'fast-answer',
     privacy: { preSendRedaction: false, localOnly: false },
     history: { retentionDays: 30 },
+    pruning: { snipsMaxAgeDays: 0, snipsMaxCount: 0, pruneSavedSnipCopies: false, tempMaxAgeDays: 0, folderMaxAgeDays: 0, folderMaxFiles: 0 },
     mcp: { enabled: false, requireApproval: true, port: 47813 },
     sendTo: 'clipboard',
     sendToConfig: { fileDir: '', obsidianNote: '' },
@@ -72,7 +73,7 @@ export function mockWindow(id: number, patch: Partial<AiWindowInfo> = {}): AiWin
 }
 
 export function mockTurn(patch: Partial<Turn> & Pick<Turn, 'id' | 'role' | 'kind'>): Turn {
-  return { threadId: 1, text: '', media: [], clipPath: null, status: 'done', error: null, model: null, parentTurnId: null, createdAt: Date.now(), ...patch };
+  return { threadId: 1, text: '', media: [], clipPath: null, savedPath: null, status: 'done', error: null, model: null, parentTurnId: null, createdAt: Date.now(), ...patch };
 }
 
 const PROTOCOLS: ProtocolInfo[] = ['fast-answer', 'explain', 'extract-table', 'fix-error', 'translate'].map((name) => ({
@@ -227,6 +228,36 @@ const defaults: Record<string, Handler> = {
   },
   get_quick_context: ({ windowId }) => mockState.quickContext.get(windowId as number) ?? null,
   get_thread: ({ threadId }) => mockState.threads.get(threadId as number) ?? reject('not_found', 'Thread not found'),
+  stop_turn: () => undefined,
+  delete_turn: ({ turnId }) => {
+    const id = turnId as number;
+    for (const t of mockState.threads.values()) {
+      const idx = t.turns.findIndex((x) => x.id === id);
+      if (idx === -1) continue;
+      const target = t.turns[idx];
+      const drop = new Set<number>([id]);
+      if (target.role === 'user') {
+        for (let i = idx + 1; i < t.turns.length; i++) {
+          const next = t.turns[i];
+          if (next.parentTurnId === id) {
+            drop.add(next.id);
+          } else if (next.role === 'assistant' && next.parentTurnId == null) {
+            drop.add(next.id);
+          } else if (next.parentTurnId == null) {
+            break;
+          }
+        }
+        for (const x of t.turns) {
+          if (x.parentTurnId === id) drop.add(x.id);
+        }
+      }
+      mockState.threads.set(t.id, { ...t, turns: t.turns.filter((x) => !drop.has(x.id)) });
+      mockEmitLocal('snipa://thread', { threadId: t.id, windowId: t.windowId });
+      mockEmitLocal('snipa://history', null);
+      return undefined;
+    }
+    return reject('not_found', 'Turn not found');
+  },
   new_thread: ({ windowId }) => {
     // Like the real backend: the Window moves to a fresh, empty thread.
     const w = mockState.windows.find((x) => x.id === windowId);
@@ -339,6 +370,7 @@ const defaults: Record<string, Handler> = {
     mockState.history = [];
     return n;
   },
+  prune_now: () => 0,
   hardware_check: ({ allow }) => {
     const cap = allow
       ? { maxSeconds: 45, maxEdge: 1280, fps: 15, maxPayloadBytes: 15 * 1024 * 1024, hardwareEncoder: true, fromHardware: true, summary: '16 GB RAM, 10 cores, hardware H.264: up to 45 s' }
@@ -351,6 +383,7 @@ const defaults: Record<string, Handler> = {
   pick_folder: () => null,
   pick_files: () => [],
   open_folder: () => undefined,
+  reveal_file: () => undefined,
   open_harness: () => undefined,
   check_for_update: () => ({ current: '0.1.0-mock', latest: '0.1.0-mock', available: false, installable: false, notes: '', releaseUrl: '', size: 0 }),
   install_update: () => undefined,

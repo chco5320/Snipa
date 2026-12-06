@@ -9,6 +9,7 @@ import type { KnownFolder } from "./KnownFolder";
 import type { McpSettings } from "./McpSettings";
 import type { PrivacySettings } from "./PrivacySettings";
 import type { ProvidersSettings } from "./ProvidersSettings";
+import type { PruningSettings } from "./PruningSettings";
 import type { QuickContextSettings } from "./QuickContextSettings";
 import type { RecordingSettings } from "./RecordingSettings";
 import type { SendTo } from "./SendTo";
@@ -45,7 +46,7 @@ clickToCaptureCooldownS: number, providers: ProvidersSettings, vision: VisionSet
 /**
  * Protocol file stem, e.g. `fast-answer`.
  */
-defaultProtocol: string, privacy: PrivacySettings, history: HistorySettings, mcp: McpSettings, sendTo: SendTo, sendToConfig: SendToConfig, island: IslandState, 
+defaultProtocol: string, privacy: PrivacySettings, history: HistorySettings, pruning: PruningSettings, mcp: McpSettings, sendTo: SendTo, sendToConfig: SendToConfig, island: IslandState, 
 /**
  * Recently used capture folders (non-secret paths, max `MAX_KNOWN_FOLDERS`).
  */

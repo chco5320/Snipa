@@ -40,6 +40,7 @@ pub struct NewTurn {
     pub text: String,
     pub media: Vec<MediaRef>,
     pub clip_path: Option<String>,
+    pub saved_path: Option<String>,
     pub status: TurnStatus,
     pub model: Option<String>,
     pub parent_turn_id: Option<i64>,
@@ -106,6 +107,8 @@ const MIGRATIONS: &[&str] = &[
     // 2: snip-linked follow-up threading.
     "ALTER TABLE turns ADD COLUMN parent_turn_id INTEGER REFERENCES turns (id) ON DELETE SET NULL;
      CREATE INDEX turns_by_parent ON turns (parent_turn_id) WHERE parent_turn_id IS NOT NULL;",
+    // 3: folder capture output path per turn (for reveal-in-Explorer, static filename display, and delete).
+    "ALTER TABLE turns ADD COLUMN saved_path TEXT;",
 ];
 
 /// The search index is derived data, so it lives outside the migration ladder: it is rebuilt
@@ -175,7 +178,7 @@ const FTS_SCHEMA: &str = "
     INSERT INTO snips_fts (rowid, ocr_text) SELECT id, ocr_text FROM snips WHERE ocr_text IS NOT NULL;
 ";
 
-const TURN_COLUMNS: &str = "id, thread_id, role, kind, text, media, clip_path, status, error, model, parent_turn_id, created_at";
+const TURN_COLUMNS: &str = "id, thread_id, role, kind, text, media, clip_path, saved_path, status, error, model, parent_turn_id, created_at";
 const SNIP_COLUMNS: &str = "id, path, width, height, mode, saved_path, ocr_text, created_at";
 
 struct Inner {
@@ -295,8 +298,8 @@ impl Db {
         let n = tx.execute("UPDATE threads SET updated_at = MAX(updated_at, ?2) WHERE id = ?1", params![thread_id, now])?;
         found(n, "thread", thread_id)?;
         tx.execute(
-            "INSERT INTO turns (thread_id, role, kind, text, media, clip_path, status, model, parent_turn_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO turns (thread_id, role, kind, text, media, clip_path, saved_path, status, model, parent_turn_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 thread_id,
                 enum_text(&turn.role)?,
@@ -304,6 +307,7 @@ impl Db {
                 turn.text,
                 media,
                 turn.clip_path,
+                turn.saved_path,
                 enum_text(&turn.status)?,
                 turn.model,
                 turn.parent_turn_id,
@@ -346,14 +350,53 @@ impl Db {
 
     /// Delete one turn; returns media file paths it referenced.
     pub fn delete_turn(&self, turn_id: i64) -> anyhow::Result<Vec<String>> {
+        let (media, _) = self.delete_turns(&[turn_id])?;
+        Ok(media)
+    }
+
+    /// Delete a group of turns in one transaction. Returns `(unreferenced_media_paths, saved_paths)`
+    /// where `saved_paths` are external folder capture files owned by those deleted turns.
+    pub fn delete_turns(&self, turn_ids: &[i64]) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+        if turn_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let mut conn = self.inner.conn.lock();
         let tx = conn.transaction()?;
-        let mut paths = Vec::new();
-        collect_turn_media(&tx, "id = ?1", turn_id, &mut paths)?;
-        tx.execute("DELETE FROM turns WHERE id = ?1", [turn_id])?;
-        let paths = unreferenced(&tx, paths)?;
+        let mut media_paths = Vec::new();
+        let mut saved_paths = Vec::new();
+        for &turn_id in turn_ids {
+            collect_turn_media(&tx, "id = ?1", turn_id, &mut media_paths)?;
+            let saved: Option<String> = tx
+                .prepare_cached("SELECT saved_path FROM turns WHERE id = ?1")?
+                .query_row([turn_id], |r| r.get(0))
+                .optional()?
+                .flatten();
+            if let Some(p) = saved.filter(|s| !s.trim().is_empty()) {
+                saved_paths.push(p);
+            }
+        }
+        for &turn_id in turn_ids {
+            tx.execute("DELETE FROM turns WHERE id = ?1", [turn_id])?;
+        }
+        let media_paths = unreferenced(&tx, media_paths)?;
+        // Also avoid returning a saved_path if another surviving turn somehow points at it.
+        let mut remaining_saved = HashSet::new();
+        {
+            let mut stmt = tx.prepare("SELECT saved_path FROM turns WHERE saved_path IS NOT NULL")?;
+            for path in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                remaining_saved.insert(path_key(&path?));
+            }
+        }
+        let mut seen_saved = HashSet::new();
+        let saved_paths: Vec<String> = saved_paths
+            .into_iter()
+            .filter(|p| {
+                let k = path_key(p);
+                !remaining_saved.contains(&k) && seen_saved.insert(k)
+            })
+            .collect();
         tx.commit()?;
-        Ok(paths)
+        Ok((media_paths, saved_paths))
     }
 
     /// Any turn left `Pending` / `Streaming` by a crash becomes `Cancelled`. Call once at startup.
@@ -571,6 +614,86 @@ impl Db {
         tx.commit()?;
         Ok(paths)
     }
+
+    /// Prune classic snips by age (`max_age_days`, 0 = off) and/or count (`max_count`, 0 = unlimited).
+    /// Returns `(unreferenced_internal_paths, saved_copy_paths, deleted_snip_count)`.
+    pub fn prune_snips(&self, max_age_days: u32, max_count: u32) -> anyhow::Result<(Vec<String>, Vec<String>, usize)> {
+        self.prune_snips_at(now_ms(), max_age_days, max_count)
+    }
+
+    /// [`Db::prune_snips`] against an explicit clock (Unix ms).
+    pub fn prune_snips_at(&self, now_ms: i64, max_age_days: u32, max_count: u32) -> anyhow::Result<(Vec<String>, Vec<String>, usize)> {
+        if max_age_days == 0 && max_count == 0 {
+            return Ok((Vec::new(), Vec::new(), 0));
+        }
+        let mut conn = self.inner.conn.lock();
+        let tx = conn.transaction()?;
+        let mut to_delete: Vec<(i64, String, Option<String>)> = Vec::new();
+        let mut seen = HashSet::new();
+
+        if max_age_days > 0 {
+            let cutoff = now_ms - i64::from(max_age_days) * DAY_MS;
+            let mut stmt = tx.prepare("SELECT id, path, saved_path FROM snips WHERE created_at < ?1")?;
+            let rows = stmt.query_map([cutoff], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?;
+            for row in rows {
+                let (id, path, saved) = row?;
+                if seen.insert(id) {
+                    to_delete.push((id, path, saved));
+                }
+            }
+        }
+
+        if max_count > 0 {
+            let mut stmt = tx.prepare("SELECT id, path, saved_path FROM snips ORDER BY created_at DESC, id DESC")?;
+            let rows: Vec<(i64, String, Option<String>)> = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?
+                .collect::<Result<_, _>>()?;
+            let mut kept = 0u32;
+            for (id, path, saved) in rows {
+                if seen.contains(&id) {
+                    continue;
+                }
+                if kept < max_count {
+                    kept += 1;
+                } else {
+                    seen.insert(id);
+                    to_delete.push((id, path, saved));
+                }
+            }
+        }
+
+        if to_delete.is_empty() {
+            return Ok((Vec::new(), Vec::new(), 0));
+        }
+
+        let deleted_count = to_delete.len();
+        let mut internal_paths = Vec::with_capacity(deleted_count);
+        let mut saved_paths = Vec::new();
+        for (id, path, saved) in to_delete {
+            tx.execute("DELETE FROM snips WHERE id = ?1", [id])?;
+            internal_paths.push(path);
+            if let Some(s) = saved.filter(|p| !p.trim().is_empty()) {
+                saved_paths.push(s);
+            }
+        }
+        let internal_paths = unreferenced(&tx, internal_paths)?;
+        tx.commit()?;
+        Ok((internal_paths, saved_paths, deleted_count))
+    }
+
+    /// Lowercased, backslash-normalized set of all media paths currently referenced by any turn or snip.
+    pub fn referenced_media_keys(&self) -> anyhow::Result<HashSet<String>> {
+        let conn = self.inner.conn.lock();
+        let mut live = HashSet::new();
+        let mut remaining = Vec::new();
+        collect_turn_media(&conn, "(media <> '[]' OR clip_path IS NOT NULL) AND ?1 = 0", 0, &mut remaining)?;
+        live.extend(remaining.iter().map(|p| path_key(p)));
+        let mut stmt = conn.prepare("SELECT path FROM snips")?;
+        for path in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            live.insert(path_key(&path?));
+        }
+        Ok(live)
+    }
 }
 
 fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
@@ -685,6 +808,7 @@ struct RawTurn {
     text: String,
     media: String,
     clip_path: Option<String>,
+    saved_path: Option<String>,
     status: String,
     error: Option<String>,
     model: Option<String>,
@@ -701,11 +825,12 @@ fn raw_turn(r: &Row<'_>) -> rusqlite::Result<RawTurn> {
         text: r.get(4)?,
         media: r.get(5)?,
         clip_path: r.get(6)?,
-        status: r.get(7)?,
-        error: r.get(8)?,
-        model: r.get(9)?,
-        parent_turn_id: r.get(10)?,
-        created_at: r.get(11)?,
+        saved_path: r.get(7)?,
+        status: r.get(8)?,
+        error: r.get(9)?,
+        model: r.get(10)?,
+        parent_turn_id: r.get(11)?,
+        created_at: r.get(12)?,
     })
 }
 
@@ -719,6 +844,7 @@ impl RawTurn {
             text: self.text,
             media: serde_json::from_str(&self.media).with_context(|| format!("media list of turn {}", self.id))?,
             clip_path: self.clip_path,
+            saved_path: self.saved_path,
             status: text_enum(&self.status)?,
             error: self.error,
             model: self.model,

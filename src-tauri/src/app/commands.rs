@@ -307,6 +307,18 @@ pub async fn stop_generation(core: Core<'_>, thread_id: i64) -> IpcResult<()> {
 }
 
 #[tauri::command]
+pub async fn stop_turn(core: Core<'_>, turn_id: i64) -> IpcResult<()> {
+    sessions::stop_turn(&core, turn_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_turn(core: Core<'_>, turn_id: i64) -> IpcResult<()> {
+    let core = core.inner().clone();
+    blocking(move || sessions::delete_turn(&core, turn_id)).await?
+}
+
+#[tauri::command]
 pub async fn retry_turn(core: Core<'_>, turn_id: i64) -> IpcResult<()> {
     sessions::retry_turn(&core, turn_id)
 }
@@ -721,6 +733,12 @@ pub async fn purge_history(core: Core<'_>) -> IpcResult<u32> {
     Ok(before.saturating_sub(after) as u32)
 }
 
+#[tauri::command]
+pub async fn prune_now(core: Core<'_>) -> IpcResult<u32> {
+    let core = core.inner().clone();
+    blocking(move || lifecycle::apply_pruning(&core)).await
+}
+
 // ── Recording cap, dialogs, MCP, pickers ────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -778,6 +796,18 @@ pub async fn open_folder(path: String) -> IpcResult<()> {
         return Err(IpcError::not_found("folder"));
     }
     winutil::open_path(&p).map_err(|e| IpcError::new("io", e.to_string()))
+}
+
+#[tauri::command]
+pub async fn reveal_file(path: String) -> IpcResult<()> {
+    let p = std::path::PathBuf::from(path.trim());
+    if p.exists() {
+        winutil::reveal_in_explorer(&p).map_err(|e| IpcError::new("io", e.to_string()))
+    } else if let Some(parent) = p.parent().filter(|parent| parent.exists()) {
+        winutil::open_path(parent).map_err(|e| IpcError::new("io", e.to_string()))
+    } else {
+        Err(IpcError::not_found("file"))
+    }
 }
 
 #[tauri::command]
@@ -840,6 +870,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         get_thread,
         send_followup,
         stop_generation,
+        stop_turn,
+        delete_turn,
         retry_turn,
         new_thread,
         rename_thread,
@@ -887,6 +919,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         list_history,
         delete_history_item,
         purge_history,
+        prune_now,
         hardware_check,
         get_dialog,
         dialog_respond,
@@ -894,6 +927,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         pick_folder,
         pick_files,
         open_folder,
+        reveal_file,
         pick_markdown_file,
     ]
 }

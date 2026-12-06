@@ -50,6 +50,7 @@ export type { ProviderId } from './bindings/ProviderId';
 export type { ProviderModels } from './bindings/ProviderModels';
 export type { ProviderStatus } from './bindings/ProviderStatus';
 export type { ProvidersSettings } from './bindings/ProvidersSettings';
+export type { PruningSettings } from './bindings/PruningSettings';
 export type { QuickContextEvent } from './bindings/QuickContextEvent';
 export type { QuickContextSettings } from './bindings/QuickContextSettings';
 export type { RecordingCap } from './bindings/RecordingCap';
