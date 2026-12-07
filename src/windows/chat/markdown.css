@@ -43,6 +43,19 @@
 .md tr + tr td, .md thead + tbody tr:first-child td { box-shadow: inset 0 1px 0 var(--line); }
 .md th:first-child, .md td:first-child { padding-left: 0; }
 
+/* Local KaTeX math typography: inherits panel ink and scrolls wide equations horizontally. */
+.md .katex { font-size: 1.05em; color: inherit; }
+.md .katex-display {
+  margin: 0.7em 0;
+  max-width: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25em 0;
+}
+.md .katex-display > .katex { text-align: left; }
+.md li > .katex-display { margin: 0.5em 0; }
+.md .katex-error { color: var(--alert) !important; }
+
 /* The streaming caret rides the end of the last line of prose. */
 .md--streaming > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
 .md--streaming > :is(ul, ol):last-child > li:last-child::after {

@@ -1,21 +1,32 @@
 /**
- * Answer prose: GitHub flavoured Markdown with highlighted code. Raw HTML is never rendered,
- * remote images are never fetched, and links leave through the backend instead of navigating
- * the webview.
+ * Answer prose: GitHub flavoured Markdown with highlighted code and local KaTeX math rendering.
+ * Raw HTML is never rendered, remote images are never fetched, and links leave through the
+ * backend instead of navigating the webview.
  */
-import { memo, type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ComponentProps, memo, type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
+import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import type { Element, ElementContent } from 'hast';
 import { Check, Copy } from 'lucide-react';
+import 'katex/dist/katex.min.css';
 import { api } from '../../lib/ipc';
 import { IconButton } from '../../ui/kit';
+import { preprocessMath, remarkRestoreMathDollars } from './math';
 import { splitBlocks } from './text';
 import './markdown.css';
 
-const remarkPlugins = [remarkGfm];
-const rehypePlugins = [rehypeHighlight];
+const remarkPlugins: ComponentProps<typeof ReactMarkdown>['remarkPlugins'] = [
+  remarkGfm,
+  remarkMath,
+  remarkRestoreMathDollars,
+];
+const rehypePlugins: ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [
+  [rehypeKatex, { throwOnError: false, strict: false }],
+  rehypeHighlight,
+];
 
 function hastText(node: ElementContent): string {
   if (node.type === 'text') return node.value;
@@ -91,9 +102,10 @@ const components: Components = {
 };
 
 const Block = memo(function Block({ text }: { text: string }) {
+  const normalized = useMemo(() => preprocessMath(text), [text]);
   return (
     <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
-      {text}
+      {normalized}
     </ReactMarkdown>
   );
 });

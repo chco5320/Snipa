@@ -1,5 +1,6 @@
 /** Pure helpers for the chat panel: thread grouping and the text shapes the panel copies or previews. */
 import type { Turn } from '../../lib/types';
+import { latexExpressionToText, stripMathForPreview } from './math';
 
 /** One capture card: a user turn (capture, recording or typed follow-up), its answers,
  *  and any snip-linked follow-up exchanges nested underneath it. */
@@ -69,10 +70,25 @@ export function shortAnswer(markdown: string): string {
 
 /** The first line of an answer as plain words, for the tiny pill and the collapsed tab. */
 export function previewLine(markdown: string): string {
-  const first = markdown.split('\n').find((l) => l.trim() !== '' && !/^\s*(```|~~~)/.test(l)) ?? '';
-  return first
+  const lines = markdown.split('\n');
+  let inMathBlock = false;
+  let first = '';
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed === '' || /^\s*(```|~~~)/.test(line)) continue;
+    if (trimmed === '$$' || trimmed === '\\[') {
+      inMathBlock = true;
+      continue;
+    }
+    first = line;
+    break;
+  }
+  if (!first) return '';
+  if (inMathBlock) return latexExpressionToText(first);
+  const stripped = first
     .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, '')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+  return stripMathForPreview(stripped)
     .replace(/(\*\*|__|~~|`)/g, '')
     .replace(/(^|\s)[*_](\S[^*_]*?)[*_](?=\s|[.,;:!?]|$)/g, '$1$2')
     .trim();
@@ -83,14 +99,15 @@ const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
 
 /**
  * Cut a streaming answer into top level blocks so only the last one is parsed again when a
- * token arrives. Cuts happen at blank lines outside code fences, never inside a list, so each
- * piece is valid Markdown on its own.
+ * token arrives. Cuts happen at blank lines outside code and display-math fences, never inside
+ * a list, so each piece is valid Markdown on its own.
  */
 export function splitBlocks(markdown: string): string[] {
   const lines = markdown.split('\n');
   const blocks: string[] = [];
   let current: string[] = [];
   let fence: string | null = null;
+  let mathFence: '$$' | '\\[' | null = null;
   let blank = false;
   let inList = false;
 
@@ -101,7 +118,13 @@ export function splitBlocks(markdown: string): string[] {
       if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && line.trim() === fenceMatch[1]) fence = null;
       continue;
     }
-    if (line.trim() === '') {
+    const trimmed = line.trim();
+    if (mathFence) {
+      current.push(line);
+      if (trimmed === (mathFence === '$$' ? '$$' : '\\]')) mathFence = null;
+      continue;
+    }
+    if (trimmed === '') {
       current.push(line);
       blank = current.some((l) => l.trim() !== '');
       continue;
@@ -116,6 +139,8 @@ export function splitBlocks(markdown: string): string[] {
     blank = false;
     current.push(line);
     if (fenceMatch) fence = fenceMatch[1];
+    else if (trimmed === '$$') mathFence = '$$';
+    else if (trimmed === '\\[') mathFence = '\\[';
   }
   if (current.some((l) => l.trim() !== '')) blocks.push(current.join('\n'));
   return blocks;
